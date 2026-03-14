@@ -1,0 +1,1766 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>聊天</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/github.min.css"
+    />
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/lib/common.min.js"></script>
+    <style>
+      :root {
+        --gw-bg: #faf7f2;
+        --gw-rail: #f3efe6;
+        --gw-panel: #fbf8f2;
+        --gw-card: rgba(255, 255, 255, 0.86);
+        --gw-card-2: rgba(255, 255, 255, 0.7);
+        --gw-text: #1f1f1f;
+        --gw-muted: rgba(0, 0, 0, 0.55);
+        --gw-border: rgba(0, 0, 0, 0.08);
+        --gw-accent: #d07a4b;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+          "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", Arial, sans-serif;
+      }
+      body::before {
+        content: "";
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        opacity: 0.05;
+        mix-blend-mode: multiply;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)' opacity='.45'/%3E%3C/svg%3E");
+      }
+      .font-display {
+        font-family: ui-serif, "Songti SC", "STSong", "SimSun", Georgia, serif;
+        letter-spacing: -0.015em;
+      }
+      .md {
+        font-size: 0.975rem;
+        line-height: 1.75;
+        word-break: break-word;
+        color: rgba(0, 0, 0, 0.8);
+      }
+      .md p {
+        margin: 0.75rem 0;
+      }
+      .md h1,
+      .md h2,
+      .md h3 {
+        margin: 1rem 0 0.5rem;
+        font-weight: 600;
+      }
+      .md h1 {
+        font-size: 1.25rem;
+      }
+      .md h2 {
+        font-size: 1.1rem;
+      }
+      .md ul {
+        list-style: disc;
+        padding-left: 1.25rem;
+        margin: 0.75rem 0;
+      }
+      .md ol {
+        list-style: decimal;
+        padding-left: 1.25rem;
+        margin: 0.75rem 0;
+      }
+      .md blockquote {
+        border-left: 3px solid rgba(0, 0, 0, 0.12);
+        background: rgba(255, 255, 255, 0.45);
+        padding: 0.65rem 0.75rem;
+        border-radius: 0.9rem;
+        color: #52525b;
+        margin: 0.75rem 0;
+      }
+      .md a {
+        color: #18181b;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      .md pre {
+        position: relative;
+        background: rgba(0, 0, 0, 0.035);
+        border: 1px solid rgba(0, 0, 0, 0.08);
+        border-radius: 1rem;
+        padding: 0.9rem 0.95rem;
+        overflow: auto;
+        margin: 0.75rem 0;
+      }
+      .md pre code.hljs {
+        background: transparent !important;
+      }
+      .md code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New",
+          monospace;
+        font-size: 0.85em;
+      }
+      .md :not(pre) > code {
+        background: rgba(0, 0, 0, 0.03);
+        border: 1px solid rgba(0, 0, 0, 0.08);
+        border-radius: 0.4rem;
+        padding: 0.12rem 0.35rem;
+      }
+      .md table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 0.75rem 0;
+      }
+      .md th,
+      .md td {
+        border: 1px solid #e4e4e7;
+        padding: 0.4rem 0.55rem;
+        text-align: left;
+      }
+      details summary {
+        list-style: none;
+      }
+      details summary::-webkit-details-marker {
+        display: none;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+      * {
+        -webkit-tap-highlight-color: transparent;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          scroll-behavior: auto !important;
+          transition: none !important;
+          animation: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body class="bg-[#faf7f2] text-[#1f1f1f] antialiased">
+    <div id="app" class="min-h-screen"></div>
+
+    <script>
+      // User UI (Claude-like): sessions in LocalStorage, SSE streaming, Vision paste/drop.
+      // NOTE: No model names are hardcoded. Model list is loaded from /api/verify dynamically.
+
+      const LS = {
+        accessKey: "gw_access_key",
+        sessions: "gw_sessions_v1",
+        activeSession: "gw_active_session_v1",
+        lastModel: "gw_last_model_v1",
+      };
+
+      const state = {
+        accessKey: localStorage.getItem(LS.accessKey) || "",
+        models: [],
+        selectedModel: localStorage.getItem(LS.lastModel) || "",
+        sessions: loadSessions(),
+        activeSessionId: localStorage.getItem(LS.activeSession) || "",
+        pendingImages: [],
+        isStreaming: false,
+        abortCtrl: null,
+        sidebarOpen: false,
+        sessionSearch: "",
+        quota: { usage_limit: 0, used_count: 0 },
+        forceScrollBottom: true,
+        renameSessionId: "",
+        confirmModal: null, // { title, message, danger, confirm_text, cancel_text, on_confirm }
+      };
+
+      function now() {
+        return new Date().toISOString();
+      }
+
+      function formatDateTime(ts) {
+        try {
+          const d = new Date(ts);
+          if (!Number.isFinite(d.getTime())) return "";
+          const pad = (n) => String(n).padStart(2, "0");
+          return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(
+            d.getMinutes()
+          )}`;
+        } catch {
+          return "";
+        }
+      }
+
+      function safeRandomUUID() {
+        if (globalThis.crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+        const bytes = new Uint8Array(16);
+        if (globalThis.crypto && typeof crypto.getRandomValues === "function") {
+          crypto.getRandomValues(bytes);
+        } else {
+          for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+        }
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0"));
+        return `${hex[0]}${hex[1]}${hex[2]}${hex[3]}-${hex[4]}${hex[5]}-${hex[6]}${hex[7]}-${hex[8]}${hex[9]}-${hex[10]}${hex[11]}${hex[12]}${hex[13]}${hex[14]}${hex[15]}`;
+      }
+
+      function uid(prefix) {
+        return `${prefix}_${safeRandomUUID()}`;
+      }
+
+      function loadSessions() {
+        try {
+          const raw = localStorage.getItem(LS.sessions);
+          const parsed = raw ? JSON.parse(raw) : [];
+          const list = Array.isArray(parsed) ? parsed : [];
+          // Sanitize ephemeral UI state from older builds / reloads.
+          for (const s of list) {
+            if (!s || typeof s !== "object") continue;
+            if (!Array.isArray(s.messages)) s.messages = [];
+            for (const m of s.messages) {
+              if (!m || typeof m !== "object") continue;
+              delete m._streaming;
+              delete m._thinking_user_set;
+              delete m._thinking_open;
+              delete m._thinking_auto_collapsed;
+            }
+          }
+          return list;
+        } catch {
+          return [];
+        }
+      }
+
+      function saveSessions() {
+        localStorage.setItem(LS.sessions, JSON.stringify(state.sessions));
+      }
+
+      function setActiveSessionId(id) {
+        state.activeSessionId = String(id || "");
+        localStorage.setItem(LS.activeSession, state.activeSessionId);
+        state.forceScrollBottom = true;
+      }
+
+      function getActiveSession() {
+        let s = state.sessions.find((x) => x && x.id === state.activeSessionId);
+        if (s) return s;
+
+        if (!state.sessions.length) {
+          s = createSession();
+          setActiveSessionId(s.id);
+          return s;
+        }
+
+        s = state.sessions[0];
+        if (s && s.id) setActiveSessionId(s.id);
+        return s || createSession();
+      }
+
+      function createSession() {
+        const s = { id: uid("sess"), title: "新对话", created_at: now(), messages: [] };
+        state.sessions.unshift(s);
+        saveSessions();
+        return s;
+      }
+
+      function setActiveSession(id) {
+        setActiveSessionId(id);
+        render();
+      }
+
+      function deleteSession(id) {
+        const idx = state.sessions.findIndex((s) => s.id === id);
+        if (idx >= 0) state.sessions.splice(idx, 1);
+        if (state.activeSessionId === id) {
+          const next = state.sessions[0] || createSession();
+          setActiveSessionId(next.id);
+        }
+        saveSessions();
+        state.forceScrollBottom = true;
+        render();
+      }
+
+      function toast(msg) {
+        const el = document.getElementById("toast");
+        if (!el) return alert(msg);
+        el.textContent = msg;
+        el.classList.remove("opacity-0", "pointer-events-none");
+        clearTimeout(toast._t);
+        toast._t = setTimeout(() => {
+          el.classList.add("opacity-0", "pointer-events-none");
+        }, 2200);
+      }
+
+      async function copyText(text) {
+        const t = String(text ?? "");
+        try {
+          await navigator.clipboard.writeText(t);
+          toast("已复制");
+        } catch {
+          try {
+            prompt("复制以下内容：", t);
+          } catch {
+            toast("复制失败");
+          }
+        }
+      }
+
+      function filteredSessions() {
+        const q = String(state.sessionSearch || "").trim().toLowerCase();
+        if (!q) return state.sessions;
+        const list = state.sessions.filter((s) => String(s.title || "").toLowerCase().includes(q));
+        const active = state.sessions.find((s) => s && s.id === state.activeSessionId);
+        if (active && !list.some((s) => s && s.id === active.id)) list.unshift(active);
+        return list;
+      }
+
+      function escapeHtml(s) {
+        return String(s)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;")
+          .replaceAll("'", "&#039;");
+      }
+
+      function openConfirmModal(opts = {}) {
+        const o = opts && typeof opts === "object" ? opts : {};
+        state.confirmModal = {
+          title: String(o.title || "确认操作"),
+          message: String(o.message || ""),
+          danger: Boolean(o.danger),
+          confirm_text: String(o.confirm_text || "确定"),
+          cancel_text: String(o.cancel_text || "取消"),
+          on_confirm: typeof o.on_confirm === "function" ? o.on_confirm : null,
+        };
+        render();
+        queueMicrotask(() => document.getElementById("cfm_ok")?.focus());
+      }
+
+      function closeConfirmModal() {
+        state.confirmModal = null;
+        render();
+      }
+
+      function renderConfirmModal() {
+        const cm = state.confirmModal;
+        if (!cm) return "";
+        const okCls = cm.danger
+          ? "bg-red-600 text-white hover:bg-red-500"
+          : "bg-black text-white hover:bg-black/90";
+        return `
+  <div class="fixed inset-0 bg-black/35 backdrop-blur-[2px] z-[60] flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-white/90 backdrop-blur ring-1 ring-black/5 rounded-3xl shadow-[0_20px_70px_rgba(0,0,0,0.10)] overflow-hidden">
+      <div class="p-4 border-b border-black/10 flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <div class="text-sm font-semibold">${escapeHtml(cm.title)}</div>
+          ${cm.message ? `<div class="text-xs text-black/45 mt-1 leading-relaxed">${escapeHtml(cm.message)}</div>` : ""}
+        </div>
+        <button type="button" id="cfm_close" class="text-sm text-black/50 hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 rounded-xl px-2 py-1">关闭</button>
+      </div>
+      <div class="p-4 bg-black/5 border-t border-black/10 flex justify-end gap-2">
+        <button type="button" id="cfm_cancel" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">${escapeHtml(
+          cm.cancel_text
+        )}</button>
+        <button type="button" id="cfm_ok" class="text-xs px-3 py-2 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 ${okCls}">${escapeHtml(
+          cm.confirm_text
+        )}</button>
+      </div>
+    </div>
+  </div>
+        `;
+      }
+
+      function contentToText(content) {
+        if (typeof content === "string") return content;
+        if (!Array.isArray(content)) return "";
+        return content
+          .map((p) => (p && p.type === "text" ? String(p.text || "") : ""))
+          .join("");
+      }
+
+      function contentImages(content) {
+        if (!Array.isArray(content)) return [];
+        return content
+          .filter((p) => p && p.type === "image_url" && p.image_url && p.image_url.url)
+          .map((p) => p.image_url.url);
+      }
+
+      let markedConfigured = false;
+      function ensureMarkedConfigured() {
+        if (markedConfigured) return;
+        markedConfigured = true;
+        const mdRenderer = new marked.Renderer();
+        // Prevent raw HTML injection from model output (basic XSS hardening)
+        mdRenderer.html = () => "";
+        marked.setOptions({
+          gfm: true,
+          breaks: true,
+          renderer: mdRenderer,
+        });
+      }
+
+      function renderMarkdown(md) {
+        ensureMarkedConfigured();
+        return marked.parse(md || "");
+      }
+
+      function renderPlainText(text) {
+        return escapeHtml(String(text || "")).replaceAll("\n", "<br/>");
+      }
+
+      function enhanceCodeBlocks(root) {
+        if (!root) return;
+        root.querySelectorAll("pre").forEach((pre) => {
+          if (!pre.querySelector("code")) return;
+          if (pre.dataset.enhanced) return;
+          pre.dataset.enhanced = "1";
+          pre.classList.add("relative");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = "复制";
+          btn.className =
+            "absolute top-2 right-2 text-[11px] px-2 py-1 rounded-lg border border-zinc-200 bg-white/80 hover:bg-white text-zinc-700 shadow-sm";
+          btn.onclick = async () => {
+            const codeEl = pre.querySelector("code");
+            const text = codeEl ? codeEl.innerText : pre.innerText;
+            try {
+              await navigator.clipboard.writeText(text);
+              const prev = btn.textContent;
+              btn.textContent = "已复制";
+              setTimeout(() => (btn.textContent = prev), 1200);
+            } catch {
+              copyText(text);
+            }
+          };
+          pre.appendChild(btn);
+        });
+      }
+
+      async function verify() {
+        if (!state.accessKey) {
+          state.models = [];
+          state.selectedModel = "";
+          state.quota = { usage_limit: 0, used_count: 0 };
+          render();
+          return;
+        }
+        try {
+          const resp = await fetch("/api/verify", {
+            headers: {
+              "x-access-key": state.accessKey,
+            },
+          });
+          const data = await resp.json();
+          if (!data.ok) {
+            state.models = [];
+            state.selectedModel = "";
+            state.quota = { usage_limit: 0, used_count: 0 };
+            render();
+            toast("Access Key 无效或不可用");
+            return;
+          }
+          state.models = Array.isArray(data.models) ? data.models : [];
+          state.quota = data.quota && typeof data.quota === "object" ? data.quota : state.quota;
+          if (!state.selectedModel || !state.models.some((m) => m.user_model_id === state.selectedModel)) {
+            state.selectedModel = state.models[0]?.user_model_id || "";
+            localStorage.setItem(LS.lastModel, state.selectedModel);
+          }
+          render();
+        } catch (e) {
+          toast("验证失败：" + String(e));
+        }
+      }
+
+      function buildUserMessage(text, imageDataUrls) {
+        const parts = [];
+        if (text && text.trim()) parts.push({ type: "text", text: text.trim() });
+        for (const url of imageDataUrls) {
+          parts.push({ type: "image_url", image_url: { url } });
+        }
+        return {
+          role: "user",
+          content: parts.length === 1 && parts[0].type === "text" ? parts[0].text : parts,
+        };
+      }
+
+      function pushMessage(msg) {
+        const s = getActiveSession();
+        s.messages.push(msg);
+        if (s.title === "新对话" && msg.role === "user") {
+          const t = contentToText(msg.content).trim();
+          s.title = t ? t.slice(0, 16) : "新对话";
+        }
+        saveSessions();
+      }
+
+      function upsertAssistantDraft() {
+        const s = getActiveSession();
+        const last = s.messages[s.messages.length - 1];
+        if (last && last.role === "assistant" && last._streaming) return last;
+        const draft = { role: "assistant", content: "", _reasoning: "", _streaming: true };
+        s.messages.push(draft);
+        saveSessions();
+        return draft;
+      }
+
+      function finalizeAssistantDraft() {
+        const s = getActiveSession();
+        const last = s.messages[s.messages.length - 1];
+        if (last && last.role === "assistant") {
+          delete last._streaming;
+          saveSessions();
+        }
+      }
+
+      function stopStreaming() {
+        try {
+          state.abortCtrl?.abort();
+        } catch {}
+      }
+
+      async function streamActiveSession() {
+        if (state.isStreaming) return;
+        if (!state.accessKey) {
+          toast("请先设置 Access Key");
+          openKeyModal();
+          return;
+        }
+        if (!state.selectedModel) {
+          toast("没有可用模型");
+          return;
+        }
+
+        const s = getActiveSession();
+        const body = {
+          model: state.selectedModel,
+          messages: s.messages
+            .filter((m) => m && (m.role === "user" || m.role === "assistant" || m.role === "system"))
+            .map((m) => ({ role: m.role, content: m.content })),
+          stream: true,
+        };
+
+        state.isStreaming = true;
+        state.abortCtrl = new AbortController();
+        const draft = upsertAssistantDraft();
+        state.forceScrollBottom = true;
+        render();
+
+        try {
+          const resp = await fetch("/api/chat", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-access-key": state.accessKey,
+            },
+            body: JSON.stringify(body),
+            signal: state.abortCtrl.signal,
+          });
+
+          if (!resp.body) throw new Error("no_stream");
+          await readSSE(resp.body, ({ contentDelta, reasoningDelta }) => {
+            if (reasoningDelta) {
+              draft._reasoning = String(draft._reasoning || "") + reasoningDelta;
+              if (
+                !draft._thinking_user_set &&
+                !draft._thinking_auto_collapsed &&
+                !String(draft.content || "").trim()
+              ) {
+                draft._thinking_open = true;
+              }
+            }
+            if (contentDelta) {
+              draft.content = String(draft.content || "") + contentDelta;
+              if (
+                !draft._thinking_user_set &&
+                !draft._thinking_auto_collapsed &&
+                String(draft._reasoning || "").trim() &&
+                String(draft.content || "").trim()
+              ) {
+                draft._thinking_open = false;
+                draft._thinking_auto_collapsed = true;
+              }
+            }
+            renderStreamingOnly();
+          });
+          finalizeAssistantDraft();
+        } catch (e) {
+          const isAbort =
+            state.abortCtrl?.signal?.aborted ||
+            (e && (e.name === "AbortError" || /aborted|abort|canceled|cancelled/i.test(String(e))));
+          if (!isAbort) {
+            draft.content = String(draft.content || "") + "\n\n[系统提示]: 请求失败或中断。";
+            toast("请求失败：" + String(e));
+          }
+          finalizeAssistantDraft();
+        } finally {
+          state.isStreaming = false;
+          state.abortCtrl = null;
+          saveSessions();
+          render();
+        }
+      }
+
+      async function send() {
+        if (state.isStreaming) return;
+        const ta = document.getElementById("input");
+        const text = ta.value;
+        const images = state.pendingImages.slice();
+        if (!text.trim() && images.length === 0) return;
+        if (!state.accessKey) {
+          toast("请先设置 Access Key");
+          openKeyModal();
+          return;
+        }
+        if (!state.selectedModel) {
+          toast("没有可用模型");
+          return;
+        }
+
+        const userMsg = buildUserMessage(text, images.map((x) => x.dataUrl));
+        pushMessage(userMsg);
+        state.pendingImages = [];
+        ta.value = "";
+        autoResize(ta);
+        state.forceScrollBottom = true;
+        render();
+        await streamActiveSession();
+      }
+
+      async function regenerateLast() {
+        if (state.isStreaming) return;
+        const s = getActiveSession();
+        if (!s.messages.length) return;
+        const last = s.messages[s.messages.length - 1];
+        if (last && last.role === "assistant") s.messages.pop();
+        saveSessions();
+        state.forceScrollBottom = true;
+        render();
+        await streamActiveSession();
+      }
+
+      async function readSSE(stream, onChunk) {
+        const reader = stream.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buf = "";
+        let thinkMode = false;
+        let xmlMode = ""; // "", "analysis", "thinking", "reasoning", "final"
+        let fenceMode = false;
+        let fenceBuf = "";
+        let cdCarry = "";
+        let sawNonWsContent = false;
+        const markerSeeds = [
+          "<analysis>",
+          "</analysis>",
+          "<thinking>",
+          "</thinking>",
+          "<reasoning>",
+          "</reasoning>",
+          "<final>",
+          "</final>",
+          "<think>",
+          "</think>",
+          "```analysis",
+          "```thinking",
+          "```reasoning",
+          "[analysis]",
+          "[thinking]",
+          "[reasoning]",
+          "[final]",
+          "[/analysis]",
+          "[/thinking]",
+          "[/reasoning]",
+          "[/final]",
+        ];
+        const markerSeedsLower = markerSeeds.map((x) => x.toLowerCase());
+        const maxCarry = 24;
+        function carryLenForMarkers(str) {
+          const s = String(str || "");
+          if (!s) return 0;
+          const ss = s.toLowerCase();
+          const max = Math.min(maxCarry, ss.length);
+          let best = 0;
+          for (let len = 1; len <= max; len++) {
+            const suffix = ss.slice(-len);
+            for (const m of markerSeedsLower) {
+              if (m.length > len && m.startsWith(suffix)) {
+                best = Math.max(best, len);
+                break;
+              }
+            }
+          }
+          return best;
+        }
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let idx;
+          while ((idx = buf.indexOf("\n\n")) !== -1) {
+            const rawEvent = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            const lines = rawEvent.split("\n");
+            for (const line of lines) {
+              if (!line.startsWith("data:")) continue;
+              const data = line.slice(5).trim();
+              if (!data) continue;
+              if (data === "[DONE]") return;
+              let obj;
+              try {
+                obj = JSON.parse(data);
+              } catch {
+                continue;
+              }
+
+              const choice0 = obj?.choices?.[0] || {};
+              const d = choice0?.delta || {};
+
+              const contentDelta =
+                (typeof d.content === "string" ? d.content : "") ||
+                (typeof d.text === "string" ? d.text : "") ||
+                (typeof choice0.text === "string" ? choice0.text : "") ||
+                "";
+
+              const reasoningDelta =
+                (typeof d.reasoning_content === "string" ? d.reasoning_content : "") ||
+                (typeof d.reasoning === "string" ? d.reasoning : "") ||
+                (typeof d.thinking === "string" ? d.thinking : "") ||
+                "";
+
+              let cd = cdCarry + contentDelta;
+              cdCarry = "";
+              const carryLen = carryLenForMarkers(cd);
+              if (carryLen > 0) {
+                cdCarry = cd.slice(-carryLen);
+                cd = cd.slice(0, -carryLen);
+              }
+              let rd = reasoningDelta;
+
+              // Streaming tag-extractor: <analysis>/<thinking>/<reasoning>/<final> and their closing tags.
+              // (Conservative: only activates at the very beginning, or when already inside a tag.)
+              if (cd && (xmlMode || (!sawNonWsContent && /<(analysis|thinking|reasoning|final)>/i.test(cd)))) {
+                let rest = String(cd || "");
+                let contentOut = "";
+                let reasoningOut = "";
+                while (rest.length) {
+                  if (!xmlMode) {
+                    const open = rest.match(/<(analysis|thinking|reasoning|final)>/i);
+                    if (!open) {
+                      contentOut += rest;
+                      rest = "";
+                      break;
+                    }
+                    const idx = open.index ?? 0;
+                    contentOut += rest.slice(0, idx);
+                    xmlMode = open[1].toLowerCase();
+                    rest = rest.slice(idx + open[0].length);
+                    continue;
+                  }
+
+                  const closeRe = new RegExp(`</${xmlMode}>`, "i");
+                  const closeIdx = rest.search(closeRe);
+                  if (closeIdx === -1) {
+                    if (xmlMode === "final") contentOut += rest;
+                    else reasoningOut += rest;
+                    rest = "";
+                    break;
+                  }
+                  const inside = rest.slice(0, closeIdx);
+                  if (xmlMode === "final") contentOut += inside;
+                  else reasoningOut += inside;
+                  rest = rest.slice(closeIdx + (`</${xmlMode}>`).length);
+                  xmlMode = "";
+                }
+                cd = contentOut;
+                if (reasoningOut) rd = (rd || "") + reasoningOut;
+              }
+
+              // Heuristic: some upstreams prepend explicit "thinking" sections into content.
+              // Split markers are intentionally conservative to reduce false positives.
+              if (cd && !sawNonWsContent && /^\s*\\[(analysis|thinking|reasoning)\\]/i.test(cd)) {
+                // Bracket-style blocks: [analysis]...[/analysis][final]...[/final]
+                const m =
+                  cd.match(/^\s*\\[(analysis|thinking|reasoning)\\]\\s*([\\s\\S]*?)\\s*\\[\\/\\1\\]\\s*\\[final\\]\\s*([\\s\\S]*?)\\s*\\[\\/final\\]\\s*$/i) ||
+                  cd.match(/^\s*\\[(analysis|thinking|reasoning)\\]\\s*([\\s\\S]*?)\\s*\\[\\/\\1\\]\\s*([\\s\\S]*)$/i);
+                if (m) {
+                  rd = (rd || "") + m[2];
+                  cd = m[3] || "";
+                }
+              }
+
+              // Heuristic: model may emit reasoning inside fenced blocks (```thinking / ```reasoning / ```analysis).
+              // We buffer per-fence to avoid partial renders mid-stream.
+              if (cd) {
+                // start buffering only if it looks like a reasoning fence
+                const looksLikeReasonFence = /```(thinking|reasoning|analysis)\\b/i.test(cd);
+                if (fenceMode || (!sawNonWsContent && looksLikeReasonFence)) {
+                  fenceBuf += cd;
+                  cd = "";
+                  const tickCount = (fenceBuf.match(/```/g) || []).length;
+                  // wait until we have at least a closing fence (odd->open, even->closed)
+                  if (tickCount % 2 === 1) {
+                    fenceMode = true;
+                  } else {
+                    fenceMode = false;
+                    const m = fenceBuf.match(/^```(thinking|reasoning|analysis)\\s*\\n([\\s\\S]*?)\\n```\\s*/i);
+                    if (m) {
+                      rd = (rd || "") + m[2];
+                      cd = fenceBuf.slice(m[0].length);
+                    } else {
+                      cd = fenceBuf;
+                    }
+                    fenceBuf = "";
+                  }
+                }
+              }
+
+              // Heuristic: some upstreams embed reasoning inside content with <think>...</think> blocks.
+              // We extract those into reasoningDelta so UI can collapse them.
+              if (cd && (thinkMode || (!sawNonWsContent && (cd.includes("<think") || cd.includes("</think"))))) {
+                let rest = String(cd || "");
+                let contentOut = "";
+                let reasoningOut = "";
+
+                while (rest.length) {
+                  if (!thinkMode) {
+                    const start = rest.indexOf("<think>");
+                    if (start === -1) {
+                      contentOut += rest;
+                      rest = "";
+                      break;
+                    }
+                    contentOut += rest.slice(0, start);
+                    rest = rest.slice(start + "<think>".length);
+                    thinkMode = true;
+                    continue;
+                  }
+
+                  const end = rest.indexOf("</think>");
+                  if (end === -1) {
+                    reasoningOut += rest;
+                    rest = "";
+                    break;
+                  }
+                  reasoningOut += rest.slice(0, end);
+                  rest = rest.slice(end + "</think>".length);
+                  thinkMode = false;
+                }
+
+                cd = contentOut;
+                if (reasoningOut) rd = (rd || "") + reasoningOut;
+              }
+
+              // Very conservative meta-thought heuristic (fallback): some upstreams dump "internal notes" as content.
+              // Only triggers at the beginning of the assistant message.
+              if (cd && !sawNonWsContent) {
+                const sample = cd.slice(0, 600);
+                const hasMetaUser = /\bUser\s+(asks|wants|likely|might)\b/i.test(sample);
+                const hasBullets = /(^|\n)\s*[-*•]\s+/m.test(sample);
+                const hasSectionVerb = /^\s*(Handling|Confirming|Addressing|Planning)\b/i.test(sample);
+                if (hasMetaUser && hasBullets && hasSectionVerb) {
+                  rd = (rd || "") + cd;
+                  cd = "";
+                }
+              }
+
+              if (!sawNonWsContent && cd && /\S/.test(cd)) sawNonWsContent = true;
+              if (cd || rd) onChunk({ contentDelta: cd, reasoningDelta: rd });
+            }
+          }
+        }
+        if (cdCarry) onChunk({ contentDelta: cdCarry, reasoningDelta: "" });
+      }
+
+      function autoResize(el) {
+        el.style.height = "auto";
+        el.style.height = Math.min(el.scrollHeight, 240) + "px";
+      }
+
+      function scrollToBottom() {
+        const sc = document.getElementById("scroll");
+        if (!sc) return;
+        sc.scrollTop = sc.scrollHeight;
+      }
+
+      function captureScrollAnchor() {
+        const sc = document.getElementById("scroll");
+        if (!sc) return null;
+        const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+        return { dist: Number.isFinite(dist) ? dist : 0, pinned: dist < 120 };
+      }
+
+      function restoreScrollAnchor(anchor) {
+        const sc = document.getElementById("scroll");
+        if (!sc) return;
+        if (state.forceScrollBottom || anchor?.pinned) {
+          scrollToBottom();
+        } else if (anchor) {
+          sc.scrollTop = Math.max(0, sc.scrollHeight - sc.clientHeight - anchor.dist);
+        }
+        state.forceScrollBottom = false;
+      }
+
+      function openKeyModal() {
+        document.getElementById("keyModal").classList.remove("hidden");
+        const inp = document.getElementById("keyInput");
+        inp.value = state.accessKey || "";
+        setTimeout(() => inp.focus(), 50);
+      }
+
+      function closeKeyModal() {
+        document.getElementById("keyModal").classList.add("hidden");
+      }
+
+      function openRenameModal(sessionId) {
+        state.renameSessionId = String(sessionId || "");
+        const s = state.sessions.find((x) => x && x.id === state.renameSessionId);
+        const inp = document.getElementById("renameInput");
+        const modal = document.getElementById("renameModal");
+        if (!inp || !modal) return;
+        inp.value = String((s && s.title) || "新对话");
+        modal.classList.remove("hidden");
+        setTimeout(() => inp.focus(), 50);
+      }
+
+      function closeRenameModal() {
+        state.renameSessionId = "";
+        document.getElementById("renameModal")?.classList.add("hidden");
+      }
+
+      function saveRename() {
+        const id = String(state.renameSessionId || "");
+        const inp = document.getElementById("renameInput");
+        if (!id || !inp) return closeRenameModal();
+        const s = state.sessions.find((x) => x && x.id === id);
+        if (!s) return closeRenameModal();
+        const next = String(inp.value || "").trim();
+        s.title = next || "新对话";
+        saveSessions();
+        closeRenameModal();
+        render();
+      }
+
+      function addImagesFromFiles(files) {
+        const list = Array.from(files || []).filter((f) => f && f.type && f.type.startsWith("image/"));
+        if (list.length === 0) return;
+        for (const file of list) {
+          const reader = new FileReader();
+          reader.onload = () => {
+            state.pendingImages.push({ id: uid("img"), name: file.name, dataUrl: reader.result });
+            render();
+          };
+          reader.readAsDataURL(file);
+        }
+      }
+
+      function renderStreamingOnly() {
+        const s = getActiveSession();
+        const last = s.messages[s.messages.length - 1];
+        if (!last || last.role !== "assistant") return;
+        const sc = document.getElementById("scroll");
+        const pinned = sc ? sc.scrollHeight - sc.scrollTop - sc.clientHeight < 140 : true;
+        const wrap = document.querySelector('[data-msg="last-assistant"]');
+        if (!wrap) return;
+
+        const contentEl = wrap.querySelector('[data-part="content"]');
+        if (contentEl) {
+          const plain = renderPlainText(String(last.content || ""));
+          contentEl.innerHTML =
+            plain +
+            '<span class="inline-block w-1.5 h-4 bg-black/30 rounded-sm ml-1 align-baseline animate-pulse"></span>';
+        }
+
+        const detailsEl = wrap.querySelector('[data-part="reasoningDetails"]');
+        const preEl = wrap.querySelector('[data-part="reasoning"]');
+        const reasoning = String(last._reasoning || "");
+        if (detailsEl && preEl) {
+          if (reasoning.trim()) {
+            detailsEl.classList.remove("hidden");
+            preEl.textContent = reasoning;
+          } else {
+            detailsEl.classList.add("hidden");
+            preEl.textContent = "";
+          }
+
+          const hasContent = Boolean(String(last.content || "").trim());
+          const desiredOpen = last._thinking_user_set ? Boolean(last._thinking_open) : Boolean(!hasContent && reasoning.trim());
+          if (detailsEl.open !== Boolean(desiredOpen)) {
+            detailsEl.dataset.autoToggle = "1";
+            detailsEl.open = Boolean(desiredOpen);
+          }
+        }
+
+        if (pinned) scrollToBottom();
+      }
+
+      function render() {
+        const app = document.getElementById("app");
+        const scrollAnchor = captureScrollAnchor();
+        const session = getActiveSession();
+        const sessionsView = filteredSessions();
+
+        const used = Number(state.quota?.used_count) || 0;
+        const limit = Number(state.quota?.usage_limit) || 0;
+        const quotaText = limit > 0 ? `${used}/${limit}` : `${used}/∞`;
+
+        const isEmpty = !session.messages || session.messages.length === 0;
+
+        const sessionsHtml = sessionsView.length
+          ? sessionsView
+              .map((s) => {
+                const active = s.id === state.activeSessionId;
+                const pencilIcon = `
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 20h9"></path>
+                    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
+                  </svg>`;
+                const trashIcon = `
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M3 6h18"></path>
+                    <path d="M8 6V4h8v2"></path>
+                    <path d="M19 6l-1 14H6L5 6"></path>
+                    <path d="M10 11v6"></path>
+                    <path d="M14 11v6"></path>
+                  </svg>`;
+                return `
+           <div class="group px-3 py-2 rounded-2xl ${active ? "bg-black/5" : "hover:bg-black/5"}">
+             <div class="flex items-start justify-between gap-2">
+               <button type="button" class="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 rounded-xl" data-sess="${s.id}">
+                 <div class="text-sm truncate text-black/80">${escapeHtml(s.title || "对话")}</div>
+                  <div class="text-[11px] text-black/35 mt-1">${escapeHtml(formatDateTime(s.created_at) || "")}</div>
+                </button>
+              <div class="flex items-center gap-1 shrink-0">
+                <button type="button" class="p-2 rounded-xl text-black/35 hover:text-black/80 hover:bg-white/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" data-rename="${s.id}" aria-label="重命名" title="重命名">${pencilIcon}</button>
+                <button type="button" class="p-2 rounded-xl text-black/35 hover:text-red-600 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" data-del="${s.id}" aria-label="删除" title="删除">${trashIcon}</button>
+              </div>
+             </div>
+           </div>`;
+              })
+              .join("")
+          : `<div class="px-3 py-10 text-xs text-black/40 text-center">暂无对话</div>`;
+
+        const modelOptionsHtml = state.models.length
+          ? state.models
+              .map(
+                (m) =>
+                  `<option value="${escapeHtml(m.user_model_id)}" ${
+                    m.user_model_id === state.selectedModel ? "selected" : ""
+                  }>${escapeHtml(m.display_name || m.user_model_id)}</option>`
+              )
+              .join("")
+          : `<option value="">（暂无模型）</option>`;
+
+        const pendingImagesHtml = state.pendingImages.length
+          ? `<div class="flex gap-2 flex-wrap pb-2">
+              ${state.pendingImages
+                .map(
+                  (img) => `
+                <div class="relative">
+                  <img src="${img.dataUrl}" alt="${escapeHtml(img.name || "图片")}" title="${escapeHtml(
+                     img.name || ""
+                   )}" width="64" height="64" class="w-16 h-16 rounded-2xl object-cover border border-black/10" />
+                  <button type="button" aria-label="移除图片" class="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-black text-white text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" data-rmimg="${img.id}">×</button>
+                </div>`
+                )
+                .join("")}
+            </div>`
+          : "";
+
+        const sendIcon = `
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 2L11 13"></path>
+            <path d="M22 2L15 22l-4-9-9-4 20-7z"></path>
+          </svg>`;
+
+        const stopIcon = `
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M7 7h10v10H7z"></path>
+          </svg>`;
+
+        function renderComposerCard(variant) {
+          const isHero = variant === "hero";
+          const textareaMin = isHero ? "min-h-[120px]" : "min-h-[44px]";
+          const pad = isHero ? "px-6 py-5" : "px-5 py-4";
+          const shadow = isHero
+            ? "shadow-[0_40px_120px_rgba(0,0,0,0.10)]"
+            : "shadow-[0_20px_70px_rgba(0,0,0,0.08)]";
+
+          return `
+          <div class="bg-white/82 backdrop-blur ring-1 ring-black/5 rounded-[28px] ${shadow} ${pad}">
+            ${pendingImagesHtml}
+            <input id="fileInput" type="file" accept="image/*" multiple class="hidden" />
+
+            <textarea id="input" rows="2" aria-label="消息" placeholder="我能帮你做什么？"
+              class="w-full ${textareaMin} max-h-[240px] resize-none bg-transparent text-base md:text-lg leading-relaxed text-black/80 placeholder:text-black/35 focus:outline-none"
+            ></textarea>
+
+            <div class="mt-4 flex items-center justify-between">
+              <button type="button" id="attachBtn" aria-label="添加图片"
+                class="w-12 h-12 rounded-full ring-1 ring-black/5 bg-white/60 hover:bg-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 flex items-center justify-center"
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <path d="M12 5v14M5 12h14"></path>
+                </svg>
+              </button>
+
+              <div class="flex items-center gap-2">
+                <div class="relative">
+                  <select id="modelSelect" aria-label="模型"
+                    class="appearance-none cursor-pointer bg-transparent text-sm text-black/70 font-medium pl-3 pr-8 py-2 rounded-2xl hover:bg-black/5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2"
+                  >
+                    ${modelOptionsHtml}
+                  </select>
+                  <div class="pointer-events-none absolute inset-y-0 right-2 flex items-center text-black/35">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M6 9l6 6 6-6"></path>
+                    </svg>
+                  </div>
+                </div>
+
+                <button type="button" id="sendBtn" aria-label="发送"
+                  class="w-12 h-12 rounded-full flex items-center justify-center text-black/50 hover:bg-black/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2"
+                >
+                  ${state.isStreaming ? stopIcon : sendIcon}
+                </button>
+              </div>
+            </div>
+          </div>
+          `;
+        }
+
+        const composerCardHero = renderComposerCard("hero");
+        const composerCardBottom = renderComposerCard("bottom");
+
+        function greetingWord() {
+          const h = new Date().getHours();
+          if (h < 5) return "夜深了";
+          if (h < 12) return "早上好";
+          if (h < 18) return "下午好";
+          return "晚上好";
+        }
+
+        const heroHtml = `
+          <div class="min-h-[calc(100vh-6rem)] flex flex-col items-center justify-center px-4">
+            <div class="mt-4 flex items-center gap-3">
+              <div class="w-8 h-8 rounded-full bg-white/70 border border-black/10 flex items-center justify-center text-[#d07a4b] shadow-sm">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 2l1.5 4.8L18 5l-2.2 4.5L20 12l-4.2 2.5L18 19l-4.5-1.8L12 22l-1.5-4.8L6 19l2.2-4.5L4 12l4.2-2.5L6 5l4.5 1.8L12 2z"></path>
+                </svg>
+              </div>
+              <h1 class="text-5xl md:text-7xl font-semibold tracking-tight font-display text-black/80">${escapeHtml(
+                greetingWord()
+              )}</h1>
+            </div>
+
+            <div class="w-full max-w-3xl mt-10">
+              ${composerCardHero}
+              <div class="mt-4 flex items-center justify-between text-xs text-black/35">
+                <span>Enter 发送 · Shift+Enter 换行</span>
+                <button type="button" id="setKeyHero" class="hover:text-black/60 underline underline-offset-4 decoration-black/20">设置 Access Key</button>
+              </div>
+            </div>
+          </div>
+        `;
+
+        const messagesListHtml = !isEmpty
+          ? session.messages
+              .map((m, i) => {
+                const isUser = m.role === "user";
+                const text = contentToText(m.content);
+                const imgs = contentImages(m.content);
+
+                if (isUser) {
+                  return `
+                <div class="flex justify-end">
+                  <div class="max-w-[85%]">
+                    ${
+                      imgs.length
+                        ? `<div class="flex justify-end gap-2 mb-2 flex-wrap">
+                          ${imgs
+                            .map(
+                              (u) =>
+                                `<img src="${u}" alt="图片" width="64" height="64" loading="lazy" class="w-16 h-16 rounded-2xl object-cover border border-black/10" />`
+                            )
+                            .join("")}
+                        </div>`
+                        : ""
+                    }
+                    <div class="bg-black text-white rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap shadow-[0_10px_30px_rgba(0,0,0,0.08)]">${escapeHtml(
+                      text
+                    )}</div>
+                  </div>
+                </div>`;
+                }
+
+                const html = m._streaming ? renderPlainText(text) : renderMarkdown(text);
+                const mark = i === session.messages.length - 1 ? 'data-msg="last-assistant"' : "";
+                const reasoning = typeof m._reasoning === "string" ? m._reasoning : "";
+                const hasReasoning = Boolean(reasoning.trim());
+                const hasContent = Boolean(text.trim());
+                const thinkingOpen = hasReasoning
+                  ? m._thinking_user_set
+                    ? Boolean(m._thinking_open)
+                    : Boolean(!hasContent)
+                  : false;
+                const showRetry = i === session.messages.length - 1 && !state.isStreaming;
+
+                return `
+              <div class="flex justify-start">
+                <div class="max-w-[92%] md:max-w-[85%] w-full">
+                  <div class="group flex items-start gap-3">
+                    <div class="w-8 h-8 rounded-full bg-white/70 border border-black/10 flex items-center justify-center text-[#d07a4b] shadow-sm shrink-0 select-none">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 2l1.5 4.8L18 5l-2.2 4.5L20 12l-4.2 2.5L18 19l-4.5-1.8L12 22l-1.5-4.8L6 19l2.2-4.5L4 12l4.2-2.5L6 5l4.5 1.8L12 2z"></path>
+                      </svg>
+                    </div>
+
+                    <div class="flex-1 pt-1">
+                      <div class="flex items-center justify-end gap-2 -mt-1 mb-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <button type="button" data-copy-assistant="${i}" class="text-[11px] px-3 py-1.5 rounded-full border border-black/10 bg-white/70 hover:bg-white text-black/70">复制</button>
+                        ${
+                          showRetry
+                            ? `<button type="button" data-regenerate="1" class="text-[11px] px-3 py-1.5 rounded-full border border-black/10 bg-white/70 hover:bg-white text-black/70">重新生成</button>`
+                            : ""
+                        }
+                      </div>
+
+                      <div class="space-y-3" ${mark}>
+                        <details class="group ${hasReasoning ? "" : "hidden"}" data-part="reasoningDetails" data-thinking-idx="${i}" ${
+                  thinkingOpen ? "open" : ""
+                }>
+                          <summary class="cursor-pointer select-none inline-flex items-center gap-2 px-3 py-1.5 rounded-full ring-1 ring-black/5 bg-white/60 text-xs text-black/55 hover:text-black/75 hover:bg-white transition-colors">
+                            <span class="font-medium">思考</span>
+                            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-black/35 transition-transform group-open:rotate-180" aria-hidden="true">
+                              <path d="M6 9l6 6 6-6"></path>
+                            </svg>
+                          </summary>
+                          <pre data-part="reasoning" class="mt-2 text-[12px] leading-relaxed whitespace-pre-wrap text-black/70 bg-white/60 border border-black/10 border-l-2 border-l-[#d07a4b]/30 rounded-2xl p-3 max-h-64 overflow-auto font-sans shadow-sm">${escapeHtml(
+                            reasoning
+                          )}</pre>
+                        </details>
+
+                        <div class="md" data-part="content">${html}</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>`;
+              })
+              .join("")
+          : "";
+
+        const bottomComposerHtml = isEmpty
+          ? ""
+          : `
+        <div class="sticky bottom-0 bg-gradient-to-t from-[#faf7f2] via-[#faf7f2]/95 to-transparent">
+          <div class="max-w-3xl mx-auto px-4 pb-4">
+            ${composerCardBottom}
+          </div>
+        </div>`;
+
+        app.innerHTML = `
+  <div class="fixed top-4 left-1/2 -translate-x-1/2 z-50">
+    <div id="toast" role="status" aria-live="polite" aria-atomic="true" class="opacity-0 pointer-events-none transition-opacity bg-black text-white text-sm px-4 py-2 rounded-2xl shadow-lg"></div>
+  </div>
+
+  <!-- Mobile drawer -->
+  <div class="md:hidden ${state.sidebarOpen ? "" : "hidden"} fixed inset-0 z-40">
+    <div id="drawerOverlay" class="absolute inset-0 bg-black/30"></div>
+    <div class="absolute left-0 top-0 bottom-0 w-80 bg-[#fbf8f2] border-r border-black/10 flex flex-col min-h-0">
+      <div class="p-4 flex items-center justify-between">
+        <div class="text-sm font-semibold tracking-tight text-black/70">对话</div>
+        <button type="button" id="closeDrawer" class="w-9 h-9 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 flex items-center justify-center" aria-label="关闭">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M6 6l12 12M18 6L6 18"></path>
+          </svg>
+        </button>
+      </div>
+      <div class="px-4 pb-3">
+        <input id="sessionSearchM" name="session_search" autocomplete="off" aria-label="搜索对话" value="${escapeHtml(
+          state.sessionSearch
+        )}" placeholder="搜索对话" class="w-full text-sm rounded-2xl border-black/10 bg-white/70 focus:ring-black/20 focus:border-black/30" />
+      </div>
+      <div class="px-2 pb-3 flex-1 min-h-0 overflow-auto">${sessionsHtml}</div>
+      <div class="mt-auto p-4 border-t border-black/10 space-y-2">
+        <button type="button" id="setKeyM" class="w-full text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 flex items-center justify-between">
+          <span>Access Key</span>
+          <span class="text-black/45">${state.accessKey ? "已设置" : "未设置"}</span>
+        </button>
+        <div class="text-[11px] text-black/45 flex items-center justify-between">
+          <span>用量</span>
+          <span>${escapeHtml(quotaText)}</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+    <div class="flex h-screen overflow-hidden bg-[#faf7f2] bg-[radial-gradient(ellipse_at_top,_rgba(0,0,0,0.035),_transparent_55%)]">
+      <!-- Icon rail (desktop) -->
+      <aside class="hidden md:flex w-14 flex-col items-center py-4 gap-2 bg-[#f3efe6] border-r border-black/10">
+        <button type="button" id="newChat" class="w-10 h-10 rounded-2xl bg-white/70 border border-black/10 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 flex items-center justify-center" aria-label="新对话" title="新对话">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M12 5v14M5 12h14"></path>
+          </svg>
+        </button>
+
+        <button type="button" id="toggleSessions" class="w-10 h-10 rounded-2xl ${
+          state.sidebarOpen ? "bg-white/70 border border-black/10" : "bg-white/0 hover:bg-black/5"
+        } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 flex items-center justify-center" aria-label="对话" title="对话">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a4 4 0 0 1-4 4H7l-4 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"></path>
+          </svg>
+        </button>
+      </aside>
+
+    <!-- Sessions panel (desktop) -->
+    ${
+      state.sidebarOpen
+        ? `
+    <aside class="hidden md:flex w-80 flex-col border-r border-black/10 bg-[#fbf8f2] min-h-0">
+      <div class="p-4 flex items-center justify-between">
+        <div class="text-sm font-semibold tracking-tight text-black/70">对话</div>
+        <button type="button" id="closePanel" class="w-9 h-9 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 flex items-center justify-center" aria-label="关闭">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M6 6l12 12M18 6L6 18"></path>
+          </svg>
+        </button>
+      </div>
+      <div class="px-4 pb-3">
+        <input id="sessionSearch" name="session_search" autocomplete="off" aria-label="搜索对话" value="${escapeHtml(
+          state.sessionSearch
+        )}" placeholder="搜索对话" class="w-full text-sm rounded-2xl border-black/10 bg-white/70 focus:ring-black/20 focus:border-black/30" />
+      </div>
+      <div class="px-2 pb-3 flex-1 min-h-0 overflow-auto">${sessionsHtml}</div>
+      <div class="mt-auto p-4 border-t border-black/10">
+        <div class="text-[11px] text-black/45 flex items-center justify-between">
+          <span>Access Key</span>
+          <span>${state.accessKey ? "已设置" : "未设置"}</span>
+        </div>
+      </div>
+    </aside>`
+        : ""
+    }
+
+    <!-- Main -->
+    <main class="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+      <div class="sticky top-0 z-20 bg-[#faf7f2]/70 backdrop-blur">
+        <div class="px-4 py-3 flex items-center justify-between">
+          <div class="md:hidden flex items-center gap-2">
+            <button type="button" id="openSidebar" aria-label="打开对话列表" class="w-10 h-10 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 flex items-center justify-center">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M4 6h16M4 12h16M4 18h16"></path>
+              </svg>
+            </button>
+            <button type="button" id="mobileNew" class="px-3 py-2 rounded-2xl bg-black text-white text-xs hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">新建</button>
+          </div>
+
+          <div class="hidden md:flex items-center text-xs text-black/40">
+            ${state.accessKey ? `用量 ${escapeHtml(quotaText)}` : "设置 Access Key"}
+          </div>
+
+          <div class="flex items-center gap-2">
+            <button type="button" id="setKey2" class="w-10 h-10 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 flex items-center justify-center" aria-label="设置" title="设置">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                <circle cx="12" cy="7" r="4"></circle>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div id="scroll" class="flex-1 min-h-0 overflow-auto">
+        ${
+          isEmpty
+            ? heroHtml
+            : `<div class="max-w-3xl mx-auto px-4 py-6 space-y-6">${messagesListHtml}<div class="h-28"></div></div>`
+        }
+      </div>
+
+      ${bottomComposerHtml}
+    </main>
+  </div>
+
+  <!-- Access Key modal -->
+  <div id="keyModal" class="hidden fixed inset-0 bg-black/35 backdrop-blur-[2px] z-50 flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-white/90 backdrop-blur ring-1 ring-black/5 rounded-3xl shadow-[0_20px_70px_rgba(0,0,0,0.10)] overflow-hidden">
+      <div class="p-4 border-b border-black/10 flex items-center justify-between">
+        <div class="text-sm font-semibold">Access Key</div>
+        <button type="button" id="closeKey" class="text-sm text-black/50 hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 rounded-xl px-2 py-1">关闭</button>
+      </div>
+      <div class="p-4 space-y-3">
+        <input id="keyInput" type="password" aria-label="Access Key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="请输入 Access Key" class="w-full rounded-2xl border-black/10 bg-white/70 focus:ring-black/20 focus:border-black/30" />
+        <div class="text-xs text-black/45">保存在本地 LocalStorage，仅用于调用你的 Worker。</div>
+      </div>
+      <div class="p-4 bg-black/5 border-t border-black/10 flex justify-end gap-2">
+        <button type="button" id="clearKey" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">清除</button>
+        <button type="button" id="saveKey" class="text-xs px-3 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rename modal -->
+  <div id="renameModal" class="hidden fixed inset-0 bg-black/35 backdrop-blur-[2px] z-50 flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-white/90 backdrop-blur ring-1 ring-black/5 rounded-3xl shadow-[0_20px_70px_rgba(0,0,0,0.10)] overflow-hidden">
+      <div class="p-4 border-b border-black/10 flex items-center justify-between">
+        <div class="text-sm font-semibold">重命名对话</div>
+        <button type="button" id="closeRename" class="text-sm text-black/50 hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 rounded-xl px-2 py-1">关闭</button>
+      </div>
+      <div class="p-4 space-y-3">
+        <input id="renameInput" type="text" aria-label="对话标题" autocomplete="off" maxlength="80" placeholder="输入对话标题" class="w-full rounded-2xl border-black/10 bg-white/70 focus:ring-black/20 focus:border-black/30" />
+        <div class="text-xs text-black/45">只影响本地会话标题，不会上传到服务器。</div>
+      </div>
+      <div class="p-4 bg-black/5 border-t border-black/10 flex justify-end gap-2">
+        <button type="button" id="renameCancel" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">取消</button>
+        <button type="button" id="renameSave" class="text-xs px-3 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">保存</button>
+      </div>
+    </div>
+  </div>
+
+  ${renderConfirmModal()}
+        `;
+
+        // Bind events
+        const ta = document.getElementById("input");
+        const sendBtn = document.getElementById("sendBtn");
+
+        const sendBtnBase =
+          "w-12 h-12 rounded-full flex items-center justify-center ring-1 ring-black/5 bg-white/60 hover:bg-white/75 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2";
+
+        function hasPayload() {
+          return Boolean((ta?.value || "").trim() || state.pendingImages.length);
+        }
+
+        function updateSendButton() {
+          if (!sendBtn) return;
+
+          if (state.isStreaming) {
+            sendBtn.disabled = false;
+            sendBtn.removeAttribute("aria-disabled");
+            sendBtn.className = `${sendBtnBase} bg-black text-white hover:bg-black/90 ring-black/10`;
+            sendBtn.innerHTML = stopIcon;
+            sendBtn.setAttribute("aria-label", "停止");
+            return;
+          }
+
+          if (hasPayload()) {
+            sendBtn.disabled = false;
+            sendBtn.removeAttribute("aria-disabled");
+            sendBtn.className = `${sendBtnBase} bg-black text-white hover:bg-black/90 ring-black/10`;
+            sendBtn.innerHTML = sendIcon;
+            sendBtn.setAttribute("aria-label", "发送");
+            return;
+          }
+
+          sendBtn.disabled = true;
+          sendBtn.setAttribute("aria-disabled", "true");
+          sendBtn.className = `${sendBtnBase} text-black/25 cursor-not-allowed hover:bg-white/60`;
+          sendBtn.innerHTML = sendIcon;
+          sendBtn.setAttribute("aria-label", "发送");
+        }
+
+        updateSendButton();
+
+        ta.addEventListener("input", () => {
+          autoResize(ta);
+          updateSendButton();
+        });
+        ta.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            send();
+          }
+        });
+        ta.addEventListener("paste", (e) => {
+          const items = Array.from(e.clipboardData?.items || []);
+          const files = items
+            .filter((it) => it.kind === "file")
+            .map((it) => it.getAsFile())
+            .filter(Boolean);
+          if (files.length) addImagesFromFiles(files);
+        });
+        ta.addEventListener("drop", (e) => {
+          e.preventDefault();
+          addImagesFromFiles(e.dataTransfer.files);
+        });
+        ta.addEventListener("dragover", (e) => e.preventDefault());
+        autoResize(ta);
+        updateSendButton();
+
+        // Attach button
+        const fileInput = document.getElementById("fileInput");
+        document.getElementById("attachBtn").onclick = () => fileInput?.click();
+        if (fileInput) {
+          fileInput.onchange = (e) => {
+            addImagesFromFiles(e.target.files);
+            e.target.value = "";
+          };
+        }
+
+        // Send / Stop button
+        if (sendBtn) {
+          sendBtn.onclick = () => {
+            if (state.isStreaming) return stopStreaming();
+            send();
+          };
+        }
+
+        // Sessions panel toggles (desktop)
+        const toggleSessions = document.getElementById("toggleSessions");
+        if (toggleSessions)
+          toggleSessions.onclick = () => {
+            state.sidebarOpen = !state.sidebarOpen;
+            render();
+          };
+
+        const focusSearch = document.getElementById("focusSearch");
+        if (focusSearch)
+          focusSearch.onclick = () => {
+            state.sidebarOpen = true;
+            render();
+            setTimeout(() => document.getElementById("sessionSearch")?.focus(), 30);
+          };
+
+        const closePanel = document.getElementById("closePanel");
+        if (closePanel)
+          closePanel.onclick = () => {
+            state.sidebarOpen = false;
+            render();
+          };
+
+        // Mobile drawer
+        const openSidebar = document.getElementById("openSidebar");
+        if (openSidebar)
+          openSidebar.onclick = () => {
+            state.sidebarOpen = true;
+            render();
+          };
+        const drawerOverlay = document.getElementById("drawerOverlay");
+        if (drawerOverlay)
+          drawerOverlay.onclick = () => {
+            state.sidebarOpen = false;
+            render();
+          };
+        const closeDrawer = document.getElementById("closeDrawer");
+        if (closeDrawer)
+          closeDrawer.onclick = () => {
+            state.sidebarOpen = false;
+            render();
+          };
+
+        const ss = document.getElementById("sessionSearch");
+        if (ss)
+          ss.oninput = (e) => {
+            state.sessionSearch = e.target.value;
+            render();
+          };
+        const ssm = document.getElementById("sessionSearchM");
+        if (ssm)
+          ssm.oninput = (e) => {
+            state.sessionSearch = e.target.value;
+            render();
+          };
+
+        document.getElementById("newChat").onclick = () => {
+          state.sidebarOpen = false;
+          state.sessionSearch = "";
+          const s = createSession();
+          setActiveSession(s.id);
+        };
+        const mobileNew = document.getElementById("mobileNew");
+        if (mobileNew)
+          mobileNew.onclick = () => {
+            state.sidebarOpen = false;
+            state.sessionSearch = "";
+            const s = createSession();
+            setActiveSession(s.id);
+          };
+
+        document.querySelectorAll("[data-sess]").forEach((el) => {
+          el.onclick = () => {
+            state.sidebarOpen = false;
+            setActiveSession(el.getAttribute("data-sess"));
+          };
+        });
+        document.querySelectorAll("[data-rename]").forEach((el) => {
+          el.onclick = (e) => {
+            e.stopPropagation();
+            openRenameModal(el.getAttribute("data-rename"));
+          };
+        });
+        document.querySelectorAll("[data-del]").forEach((el) => {
+          el.onclick = (e) => {
+            e.stopPropagation();
+            const id = el.getAttribute("data-del");
+            openConfirmModal({
+              title: "删除对话",
+              message: "确定删除该对话？此操作只影响本地会话。",
+              danger: true,
+              confirm_text: "删除",
+              on_confirm: () => deleteSession(id),
+            });
+          };
+        });
+
+        const setKey = document.getElementById("setKey");
+        if (setKey)
+          setKey.onclick = () => {
+            state.sidebarOpen = false;
+            openKeyModal();
+          };
+        const setKeyM = document.getElementById("setKeyM");
+        if (setKeyM)
+          setKeyM.onclick = () => {
+            state.sidebarOpen = false;
+            openKeyModal();
+          };
+        const setKey2 = document.getElementById("setKey2");
+        if (setKey2) setKey2.onclick = openKeyModal;
+        const setKeyHero = document.getElementById("setKeyHero");
+        if (setKeyHero) setKeyHero.onclick = openKeyModal;
+
+        document.getElementById("closeKey").onclick = closeKeyModal;
+        document.getElementById("clearKey").onclick = () => {
+          state.accessKey = "";
+          localStorage.removeItem(LS.accessKey);
+          closeKeyModal();
+          verify();
+        };
+        document.getElementById("saveKey").onclick = () => {
+          const v = document.getElementById("keyInput").value.trim();
+          state.accessKey = v;
+          if (v) localStorage.setItem(LS.accessKey, v);
+          else localStorage.removeItem(LS.accessKey);
+          closeKeyModal();
+          verify();
+        };
+
+        // Rename modal
+        const rm = document.getElementById("renameModal");
+        if (rm) {
+          const closeRename = document.getElementById("closeRename");
+          const renameCancel = document.getElementById("renameCancel");
+          const renameSave = document.getElementById("renameSave");
+          const renameInput = document.getElementById("renameInput");
+          if (closeRename) closeRename.onclick = closeRenameModal;
+          if (renameCancel) renameCancel.onclick = closeRenameModal;
+          if (renameSave) renameSave.onclick = saveRename;
+          if (renameInput)
+            renameInput.onkeydown = (e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                saveRename();
+              }
+            };
+        }
+
+        const cfm = document.getElementById("cfm_ok");
+        if (cfm) {
+          const cfmClose = document.getElementById("cfm_close");
+          const cfmCancel = document.getElementById("cfm_cancel");
+          const cfmOk = document.getElementById("cfm_ok");
+          if (cfmClose) cfmClose.onclick = closeConfirmModal;
+          if (cfmCancel) cfmCancel.onclick = closeConfirmModal;
+          if (cfmOk)
+            cfmOk.onclick = () => {
+              try {
+                state.confirmModal?.on_confirm?.();
+              } finally {
+                closeConfirmModal();
+              }
+            };
+        }
+
+        document.getElementById("modelSelect").onchange = (e) => {
+          state.selectedModel = e.target.value;
+          localStorage.setItem(LS.lastModel, state.selectedModel);
+        };
+
+        document.querySelectorAll("[data-rmimg]").forEach((el) => {
+          el.onclick = () => {
+            const id = el.getAttribute("data-rmimg");
+            state.pendingImages = state.pendingImages.filter((x) => x.id !== id);
+            render();
+          };
+        });
+
+        document.querySelectorAll("[data-thinking-idx]").forEach((el) => {
+          const summary = el.querySelector("summary");
+          if (summary) {
+            summary.onpointerdown = () => {
+              el.dataset.userToggle = "1";
+            };
+            summary.onkeydown = (e) => {
+              if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") el.dataset.userToggle = "1";
+            };
+          }
+          el.ontoggle = () => {
+            if (el.dataset.autoToggle === "1") {
+              delete el.dataset.autoToggle;
+              return;
+            }
+            const isUser = el.dataset.userToggle === "1";
+            delete el.dataset.userToggle;
+            if (!isUser) return;
+            const idx = Number(el.getAttribute("data-thinking-idx"));
+            const s = getActiveSession();
+            const msg = s?.messages?.[idx];
+            if (!msg) return;
+            msg._thinking_user_set = true;
+            msg._thinking_open = Boolean(el.open);
+            saveSessions();
+          };
+        });
+
+        document.querySelectorAll("[data-copy-assistant]").forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.getAttribute("data-copy-assistant"));
+            const s = getActiveSession();
+            const msg = s.messages[idx];
+            if (!msg) return;
+            copyText(contentToText(msg.content));
+          };
+        });
+        document.querySelectorAll("[data-regenerate]").forEach((btn) => {
+          btn.onclick = () => regenerateLast();
+        });
+
+        // Highlight existing blocks
+        document.querySelectorAll("pre code").forEach((block) => hljs.highlightElement(block));
+        enhanceCodeBlocks(document);
+        restoreScrollAnchor(scrollAnchor);
+      }      window.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape") return;
+        const km = document.getElementById("keyModal");
+        if (km && !km.classList.contains("hidden")) {
+          closeKeyModal();
+          return;
+        }
+        const rm = document.getElementById("renameModal");
+        if (rm && !rm.classList.contains("hidden")) {
+          closeRenameModal();
+          return;
+        }
+        if (state.sidebarOpen) {
+          state.sidebarOpen = false;
+          render();
+          return;
+        }
+        if (state.isStreaming) stopStreaming();
+      });
+
+      // Init
+      if (!state.sessions.length) {
+        const s = createSession();
+        setActiveSession(s.id);
+      } else if (!state.activeSessionId) {
+        setActiveSession(state.sessions[0].id);
+      } else {
+        render();
+      }
+      verify();
+    </script>
+  </body>
+</html>

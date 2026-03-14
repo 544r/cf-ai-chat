@@ -1,0 +1,25 @@
+name = "cf-ai-chat"
+main = "src/worker.js"
+compatibility_date = "2026-03-13"
+workers_dev = true
+preview_urls = true
+
+# Optional: bind a custom domain (recommended)
+# routes = [
+#   { pattern = "chat.example.com", custom_domain = true }
+# ]
+
+[[kv_namespaces]]
+binding = "KV"
+id = "YOUR_KV_NAMESPACE_ID"
+preview_id = "YOUR_KV_PREVIEW_NAMESPACE_ID"
+
+[vars]
+# Put secrets with:
+#   wrangler secret put ADMIN_PASSWORD
+
+[[rules]]
+type = "Text"
+globs = ["**/*.html"]
+fallthrough = false
+

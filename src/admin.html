@@ -1,0 +1,1869 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Admin</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      :root {
+        --gw-bg: #faf7f2;
+        --gw-text: #1f1f1f;
+        --gw-muted: rgba(0, 0, 0, 0.55);
+        --gw-border: rgba(0, 0, 0, 0.08);
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+          "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", Arial, sans-serif;
+      }
+      .font-display {
+        font-family: ui-serif, "Songti SC", "STSong", "SimSun", Georgia, serif;
+        letter-spacing: -0.015em;
+      }
+      details summary {
+        list-style: none;
+      }
+      details summary::-webkit-details-marker {
+        display: none;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+      * {
+        -webkit-tap-highlight-color: transparent;
+      }
+    </style>
+  </head>
+  <body class="bg-[#faf7f2] text-[#1f1f1f] antialiased">
+    <div id="app" class="min-h-screen"></div>
+
+    <script>
+      // Admin UI: manage channels/models/access keys in KV via Worker admin APIs.
+
+      const LS = { adminPw: "gw_admin_pw_v1", adminTab: "gw_admin_tab_v1" };
+      const state = {
+        adminPw: sessionStorage.getItem(LS.adminPw) || "",
+        channels: [],
+        models: [],
+        keys: [],
+        keysCursor: null,
+        tab: (() => {
+          const t = localStorage.getItem(LS.adminTab) || "channels";
+          return t === "channels" || t === "models" || t === "keys" ? t : "channels";
+        })(),
+        busy: false,
+        channelSearch: "",
+        modelSearch: "",
+        keySearch: "",
+        keyModal: null, // { mode: 'create'|'edit', access_key, status, usage_limit, used_count, allowed_models: [] }
+        channelModal: null, // { mode: 'create'|'edit', id, name, base_url, api_keys: string[], show_key, import_open }
+        modelModal: null, // { mode: 'create'|'edit', user_model_id, display_name, targets: [{ channel_id, upstream_model_id, weight }] }
+        upstreamModal: null, // { channel_id, loading, error, filter, ids: [], raw }
+        confirmModal: null, // { title, message, confirm_text, cancel_text, danger, busy, on_confirm }
+      };
+
+      function escapeHtml(s) {
+        return String(s)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;")
+          .replaceAll("'", "&#039;");
+      }
+
+      function toast(msg) {
+        const el = document.getElementById("toast");
+        if (!el) return alert(msg);
+        el.textContent = msg;
+        el.classList.remove("opacity-0", "pointer-events-none");
+        clearTimeout(toast._t);
+        toast._t = setTimeout(() => el.classList.add("opacity-0", "pointer-events-none"), 2200);
+      }
+
+      function openConfirmModal(opts = {}) {
+        const o = opts && typeof opts === "object" ? opts : {};
+        state.confirmModal = {
+          title: String(o.title || "确认操作"),
+          message: String(o.message || ""),
+          confirm_text: String(o.confirm_text || "确认"),
+          cancel_text: String(o.cancel_text || "取消"),
+          danger: Boolean(o.danger),
+          busy: false,
+          on_confirm: typeof o.on_confirm === "function" ? o.on_confirm : null,
+        };
+        render();
+        queueMicrotask(() => document.getElementById("cfm_confirm")?.focus());
+      }
+
+      function closeConfirmModal() {
+        state.confirmModal = null;
+        render();
+      }
+
+      function renderConfirmModal() {
+        const cm = state.confirmModal;
+        if (!cm) return "";
+        const confirmCls = cm.danger
+          ? "bg-red-600 text-white hover:bg-red-500"
+          : "bg-black text-white hover:bg-black/90";
+        return `
+  <div class="fixed inset-0 bg-black/40 z-[60] flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-white/90 backdrop-blur border border-black/10 rounded-3xl shadow-[0_20px_70px_rgba(0,0,0,0.10)] overflow-hidden">
+      <div class="p-5 border-b border-black/10 flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <div class="text-sm font-semibold">${escapeHtml(cm.title)}</div>
+          ${
+            cm.message
+              ? `<div class="text-[11px] text-black/45 mt-1 leading-relaxed">${escapeHtml(cm.message)}</div>`
+              : ""
+          }
+        </div>
+        <button id="cfm_close" class="text-sm text-black/45 hover:text-black/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 rounded-xl px-2 py-1" aria-label="Close">关闭</button>
+      </div>
+      <div class="p-5 bg-black/5 flex justify-end gap-2">
+        <button id="cfm_cancel" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">${escapeHtml(
+          cm.cancel_text
+        )}</button>
+        <button id="cfm_confirm" class="text-xs px-3 py-2 rounded-2xl ${confirmCls} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" ${
+          cm.busy ? "disabled" : ""
+        }>${escapeHtml(cm.busy ? "处理中…" : cm.confirm_text)}</button>
+      </div>
+    </div>
+  </div>
+        `;
+      }
+
+      function bindConfirmModal() {
+        const cm = state.confirmModal;
+        if (!cm) return;
+        const close = () => closeConfirmModal();
+        document.getElementById("cfm_close")?.addEventListener("click", close);
+        document.getElementById("cfm_cancel")?.addEventListener("click", close);
+        document.getElementById("cfm_confirm")?.addEventListener("click", async () => {
+          const cm = state.confirmModal;
+          if (!cm || typeof cm.on_confirm !== "function" || cm.busy) return;
+          cm.busy = true;
+          render();
+          try {
+            await cm.on_confirm();
+            closeConfirmModal();
+          } catch (e) {
+            cm.busy = false;
+            render();
+            toast(String(e));
+          }
+        });
+      }
+
+      function genAccessKey() {
+        if (globalThis.crypto && typeof crypto.randomUUID === "function") return `ak_${crypto.randomUUID()}`;
+        const r = `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.slice(0, 28);
+        return `ak_${r}`;
+      }
+
+      function openKeyModal(mode, cur) {
+        const k = cur || {};
+        state.keyModal = {
+          mode,
+          access_key: mode === "edit" ? String(k.access_key || "") : genAccessKey(),
+          status: String(k.status || "active"),
+          usage_limit: Number(k.usage_limit) || 0,
+          used_count: Number(k.used_count) || 0,
+          allowed_models: Array.isArray(k.allowed_models) ? k.allowed_models.slice() : [],
+        };
+        render();
+      }
+
+      function closeKeyModal() {
+        state.keyModal = null;
+        render();
+      }
+
+      function renderKeyModal() {
+        const km = state.keyModal;
+        if (!km) return "";
+        const allowedSet = new Set(km.allowed_models || []);
+        const modelCards = (state.models || [])
+          .map((m) => {
+            const id = String(m.user_model_id || "");
+            const label = String(m.display_name || m.user_model_id || "");
+            const checked = allowedSet.has(id) ? "checked" : "";
+            return `
+          <label data-km-card="${escapeHtml(`${label} ${id}`.toLowerCase())}" class="flex items-start gap-2 p-2 rounded-2xl hover:bg-white cursor-pointer border border-black/10 bg-white/70 backdrop-blur">
+            <input type="checkbox" class="mt-0.5 rounded border-black/10 text-black focus:ring-black/20" data-km-model value="${escapeHtml(
+              id
+            )}" ${checked} />
+            <div class="min-w-0">
+              <div class="text-xs font-semibold truncate">${escapeHtml(label)}</div>
+              <div class="text-[11px] text-black/45 truncate font-mono">${escapeHtml(id)}</div>
+            </div>
+          </label>`;
+          })
+          .join("");
+
+        const isEdit = km.mode === "edit";
+        return `
+  <div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+    <div class="w-full max-w-3xl bg-white/90 backdrop-blur border border-black/10 rounded-3xl shadow-[0_20px_70px_rgba(0,0,0,0.10)] overflow-hidden">
+      <div class="p-5 border-b border-black/10 flex items-center justify-between">
+        <div class="text-sm font-semibold">${isEdit ? "编辑 Access Key" : "新增 Access Key"}</div>
+        <button id="km_close" class="text-sm text-black/45 hover:text-black/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 rounded-xl px-2 py-1">关闭</button>
+      </div>
+      <div class="p-5 space-y-4">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label class="text-xs text-black/45 mb-1 block" for="km_access_key">access_key ${isEdit ? "(只读)" : ""}</label>
+            <div class="flex items-center gap-2">
+              <input id="km_access_key" value="${escapeHtml(km.access_key)}" ${
+                isEdit ? "disabled" : ""
+              } class="flex-1 min-w-0 rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm font-mono placeholder:text-black/35 shadow-sm disabled:bg-black/5 disabled:text-black/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+              ${
+                isEdit
+                  ? ""
+                  : `<button id="km_gen" class="shrink-0 whitespace-nowrap text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">生成</button>`
+              }
+            </div>
+          </div>
+          <div>
+            <label class="text-xs text-black/45 mb-1 block" for="km_status">status</label>
+            <select id="km_status" class="w-full rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">
+              <option value="active" ${km.status === "active" ? "selected" : ""}>active</option>
+              <option value="disabled" ${km.status === "disabled" ? "selected" : ""}>disabled</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label class="text-xs text-black/45 mb-1 block" for="km_usage_limit">usage_limit（0 表示不限）</label>
+            <input id="km_usage_limit" value="${escapeHtml(
+              km.usage_limit
+            )}" inputmode="numeric" class="w-full rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+          </div>
+          <div>
+            <label class="text-xs text-black/45 mb-1 block" for="km_used_count">used_count</label>
+            <input id="km_used_count" value="${escapeHtml(
+              km.used_count
+            )}" inputmode="numeric" class="w-full rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+          </div>
+        </div>
+
+        <div class="border border-black/10 rounded-3xl p-4 bg-black/5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-semibold">allowed_models</div>
+              <div class="text-[11px] text-black/45 mt-1">从统一模型映射池勾选该 Key 可见的模型</div>
+            </div>
+            <div class="flex items-center gap-2">
+              <button id="km_all" class="text-xs px-3 py-1.5 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">全选</button>
+              <button id="km_none" class="text-xs px-3 py-1.5 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">清空</button>
+            </div>
+          </div>
+          <input id="km_filter" placeholder="搜索模型…" autocomplete="off" class="w-full rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm placeholder:text-black/35 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-64 overflow-auto">
+            ${modelCards || `<div class="text-xs text-black/45">暂无模型，请先创建统一模型映射</div>`}
+          </div>
+        </div>
+      </div>
+      <div class="p-5 bg-black/5 border-t border-black/10 flex justify-end gap-2">
+        <button id="km_cancel" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">取消</button>
+        <button id="km_save" class="text-xs px-3 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">保存</button>
+      </div>
+    </div>
+  </div>
+        `;
+      }
+
+      function maskSecret(s) {
+        const v = String(s || "");
+        if (!v) return "";
+        if (v.length <= 8) return "••••••";
+        return `${v.slice(0, 3)}…${v.slice(-4)}`;
+      }
+
+      function normalizeApiKeys(keys) {
+        const arr = Array.isArray(keys) ? keys : [];
+        const out = [];
+        const seen = new Set();
+        for (const k of arr) {
+          const v = String(k || "").trim();
+          if (!v) continue;
+          if (seen.has(v)) continue;
+          seen.add(v);
+          out.push(v);
+        }
+        return out;
+      }
+
+      function channelApiKeys(ch) {
+        const keys = [];
+        if (ch && typeof ch === "object") {
+          if (Array.isArray(ch.api_keys)) keys.push(...ch.api_keys);
+          if (typeof ch.api_key === "string") keys.push(ch.api_key);
+        }
+        return normalizeApiKeys(keys);
+      }
+
+      function parseKeysText(text) {
+        const raw = String(text || "");
+        const parts = raw.split(/[\s,;]+/g).filter(Boolean);
+        return normalizeApiKeys(parts);
+      }
+
+      function openChannelModal(mode, cur) {
+        const c = cur || {};
+        state.keyModal = null;
+        state.modelModal = null;
+        state.upstreamModal = null;
+        state.channelModal = {
+          mode,
+          id: mode === "edit" ? String(c.id || "") : "",
+          name: String(c.name || ""),
+          base_url: String(c.base_url || ""),
+          api_keys: mode === "edit" ? channelApiKeys(c) : [],
+          show_key: false,
+          import_open: false,
+        };
+        render();
+        queueMicrotask(() => document.getElementById("chm_name")?.focus());
+      }
+
+      function closeChannelModal() {
+        state.channelModal = null;
+        render();
+      }
+
+      function renderChannelModal() {
+        const cm = state.channelModal;
+        if (!cm) return "";
+        const isEdit = cm.mode === "edit";
+        const keys = Array.isArray(cm.api_keys) ? cm.api_keys : [];
+        const keysHtml = keys.length
+          ? keys
+              .map((k, i) => {
+                const upDisabled = i === 0 ? "opacity-30 pointer-events-none" : "";
+                const downDisabled = i === keys.length - 1 ? "opacity-30 pointer-events-none" : "";
+                const shown = cm.show_key ? String(k || "") : maskSecret(k);
+                const wrapCls = cm.show_key ? "break-all" : "truncate";
+                return `
+          <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl border border-black/10 bg-white/70">
+            <div class="min-w-0 text-xs font-mono text-black/70 ${wrapCls}">${escapeHtml(shown)}</div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button type="button" data-chm-up="${i}" class="w-9 h-9 inline-flex items-center justify-center rounded-xl border border-black/10 bg-white/70 hover:bg-white text-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 ${upDisabled}" aria-label="上移" title="上移">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M18 15l-6-6-6 6"></path>
+                </svg>
+              </button>
+              <button type="button" data-chm-down="${i}" class="w-9 h-9 inline-flex items-center justify-center rounded-xl border border-black/10 bg-white/70 hover:bg-white text-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 ${downDisabled}" aria-label="下移" title="下移">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6 9l6 6 6-6"></path>
+                </svg>
+              </button>
+              <button type="button" data-chm-copy="${i}" class="w-9 h-9 inline-flex items-center justify-center rounded-xl border border-black/10 bg-white/70 hover:bg-white text-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20" aria-label="复制" title="复制">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 8h12v12H8z"></path>
+                  <path d="M4 16H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v1"></path>
+                </svg>
+              </button>
+              <button type="button" data-chm-rm="${i}" class="w-9 h-9 inline-flex items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-200" aria-label="移除" title="移除">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 6h18"></path>
+                  <path d="M8 6V4h8v2"></path>
+                  <path d="M19 6l-1 14H6L5 6"></path>
+                  <path d="M10 11v6"></path>
+                  <path d="M14 11v6"></path>
+                </svg>
+              </button>
+            </div>
+          </div>`;
+              })
+              .join("")
+          : `<div class="text-xs text-black/45">还没有添加任何 key。</div>`;
+
+        const importArea = cm.import_open
+          ? `
+          <div class="mt-2 space-y-2">
+            <textarea id="chm_import_keys" rows="4" placeholder="批量粘贴 key：支持换行/空格/逗号/分号分隔" class="w-full rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm font-mono placeholder:text-black/35 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2"></textarea>
+            <div class="flex items-center justify-end gap-2">
+              <button type="button" id="chm_import_cancel" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">取消</button>
+              <button type="button" id="chm_import_apply" class="text-xs px-3 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">导入</button>
+            </div>
+          </div>
+          `
+          : "";
+
+        return `
+  <div class="fixed inset-0 bg-black/35 backdrop-blur-[2px] z-50 flex items-center justify-center p-4">
+    <div class="w-full max-w-xl bg-white/90 backdrop-blur border border-black/10 rounded-3xl shadow-[0_20px_70px_rgba(0,0,0,0.10)] overflow-hidden">
+      <div class="p-5 border-b border-black/10 flex items-center justify-between">
+        <div class="space-y-0.5">
+          <div class="text-sm font-semibold">${isEdit ? "编辑渠道" : "新增渠道"}</div>
+          ${
+            isEdit
+              ? `<div class="text-[11px] text-black/45">id：<span class="font-mono">${escapeHtml(cm.id)}</span></div>`
+              : ""
+          }
+        </div>
+        <button id="chm_close" class="text-sm text-black/45 hover:text-black/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 rounded-xl px-2 py-1" aria-label="Close">关闭</button>
+      </div>
+      <div class="p-5 space-y-4">
+        <div>
+          <label class="text-xs text-black/45 mb-1 block" for="chm_name">渠道名称</label>
+          <input id="chm_name" name="name" value="${escapeHtml(
+            cm.name
+          )}" autocomplete="off" class="w-full h-10 rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm placeholder:text-black/35 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+        </div>
+        <div>
+          <label class="text-xs text-black/45 mb-1 block" for="chm_base_url">base_url</label>
+          <input id="chm_base_url" name="base_url" type="url" value="${escapeHtml(
+            cm.base_url
+          )}" placeholder="https://your-upstream.example.com/v1" autocomplete="off" spellcheck="false" class="w-full h-10 rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm placeholder:text-black/35 shadow-sm font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+          <div class="text-[11px] text-black/45 mt-1">提示：base_url 可填写上游 OpenAI 兼容接口地址（建议以 <span class="font-mono">/v1</span> 结尾）。</div>
+        </div>
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <div class="text-xs text-black/45">API Keys（单渠道多 Key，轮询使用）</div>
+              <div class="text-[11px] text-black/45 mt-1">已配置 <span class="font-semibold text-black/70">${keys.length}</span> 个 key，可拖动顺序（↑↓）调整轮询顺序。</div>
+            </div>
+            <button type="button" id="chm_toggle_import" class="shrink-0 whitespace-nowrap text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">${
+              cm.import_open ? "收起导入" : "批量导入"
+            }</button>
+          </div>
+          <div class="space-y-2">${keysHtml}</div>
+          <div class="flex items-center gap-2 pt-1">
+            <input id="chm_new_key" type="${cm.show_key ? "text" : "password"}" placeholder="粘贴新增 key…" autocomplete="off" spellcheck="false" class="flex-1 min-w-0 h-10 rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm font-mono placeholder:text-black/35 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+            <button type="button" id="chm_add_key" class="shrink-0 whitespace-nowrap h-10 min-w-[72px] text-xs px-3 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">添加</button>
+            <button type="button" id="chm_toggle_key" class="shrink-0 whitespace-nowrap h-10 min-w-[72px] text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">${
+              cm.show_key ? "隐藏" : "显示"
+            }</button>
+          </div>
+          ${importArea}
+        </div>
+      </div>
+      <div class="p-4 border-t border-black/10 flex justify-end gap-2">
+        <button id="chm_cancel" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">取消</button>
+        <button id="chm_save" class="text-xs px-3 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">保存</button>
+      </div>
+    </div>
+  </div>
+        `;
+      }
+
+      function captureModelModalDraft() {
+        const mm = state.modelModal;
+        if (!mm) return;
+        const u = document.getElementById("mm_user_model_id");
+        const d = document.getElementById("mm_display_name");
+        if (u && !u.disabled) mm.user_model_id = String(u.value || "").trim();
+        if (d) mm.display_name = String(d.value || "");
+        const count = Array.isArray(mm.targets) ? mm.targets.length : 0;
+        const next = [];
+        for (let i = 0; i < count; i++) {
+          const prev = (mm.targets && mm.targets[i]) || {};
+          const ch = document.getElementById(`mm_t_ch_${i}`);
+          const up = document.getElementById(`mm_t_up_${i}`);
+          const w = document.getElementById(`mm_t_w_${i}`);
+          next.push({
+            channel_id: String(ch ? ch.value : prev.channel_id || ""),
+            upstream_model_id: String(up ? up.value : prev.upstream_model_id || ""),
+            weight: Number(w ? w.value : prev.weight || 0) || 0,
+          });
+        }
+        mm.targets = next;
+      }
+
+      async function openUpstreamModal(channelId, opts = {}) {
+        const options = opts && typeof opts === "object" ? opts : {};
+        const mode = typeof options.mode === "string" ? options.mode : "import";
+        const keepCurrentModal = Boolean(options.keepCurrentModal);
+        const pickTargetIndexRaw = options.pickTargetIndex;
+        const pickTargetIndex =
+          pickTargetIndexRaw === undefined || pickTargetIndexRaw === null
+            ? null
+            : Number.isInteger(Number(pickTargetIndexRaw))
+              ? Number(pickTargetIndexRaw)
+              : null;
+
+        if (keepCurrentModal && state.modelModal) captureModelModalDraft();
+
+        if (!keepCurrentModal) {
+          state.keyModal = null;
+          state.channelModal = null;
+          state.modelModal = null;
+        }
+        state.upstreamModal = {
+          channel_id: String(channelId || ""),
+          loading: true,
+          error: "",
+          filter: "",
+          ids: [],
+          raw: null,
+          mode,
+          pickTargetIndex,
+        };
+        render();
+        const cid = state.upstreamModal.channel_id;
+        try {
+          const data = await api(`/api/admin/channels/${encodeURIComponent(cid)}/upstream-models`);
+          if (!state.upstreamModal || state.upstreamModal.channel_id !== cid) return;
+          if (!data.ok) {
+            state.upstreamModal.error = data.error || "upstream_error";
+            state.upstreamModal.raw = data;
+            state.upstreamModal.loading = false;
+            render();
+            return;
+          }
+          const raw = data.data;
+          const ids = [];
+          if (raw && Array.isArray(raw.data)) {
+            for (const item of raw.data) {
+              if (item && typeof item.id === "string") ids.push(item.id);
+            }
+          } else if (raw && Array.isArray(raw.models)) {
+            for (const item of raw.models) {
+              if (item && typeof item.id === "string") ids.push(item.id);
+            }
+          } else if (Array.isArray(raw)) {
+            for (const item of raw) {
+              if (item && typeof item.id === "string") ids.push(item.id);
+              else if (typeof item === "string") ids.push(item);
+            }
+          }
+          state.upstreamModal.ids = Array.from(new Set(ids)).sort((a, b) => a.localeCompare(b));
+          state.upstreamModal.raw = raw;
+          state.upstreamModal.loading = false;
+          render();
+          queueMicrotask(() => document.getElementById("upm_filter")?.focus());
+        } catch (e) {
+          if (!state.upstreamModal || state.upstreamModal.channel_id !== cid) return;
+          state.upstreamModal.error = String(e);
+          state.upstreamModal.loading = false;
+          render();
+        }
+      }
+
+      function closeUpstreamModal() {
+        state.upstreamModal = null;
+        render();
+      }
+
+      function renderUpstreamModal() {
+        const um = state.upstreamModal;
+        if (!um) return "";
+        const mode = typeof um.mode === "string" ? um.mode : "import";
+        const ch = state.channels.find((c) => c && c.id === um.channel_id) || {};
+        const ids = Array.isArray(um.ids) ? um.ids : [];
+        const rawText = um.raw ? JSON.stringify(um.raw, null, 2) : "";
+
+        let body = "";
+        if (um.loading) {
+          body = `<div class="text-sm text-black/60">正在拉取…</div>`;
+        } else if (um.error) {
+          body = `<div class="text-sm text-red-700">拉取失败：${escapeHtml(um.error)}</div>`;
+        } else if (!ids.length) {
+          body = `<div class="text-sm text-black/45">没有解析到模型列表（上游返回结构不标准时可能出现）。</div>`;
+        } else if (mode === "pick") {
+          body = `
+            <div class="space-y-3">
+              <div class="text-[11px] text-black/45">点击模型 ID 即可回填到当前 Target。</div>
+              <div class="flex items-center gap-2">
+                <input id="upm_filter" placeholder="搜索模型 ID…" autocomplete="off" class="w-full rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm placeholder:text-black/35 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+                <button id="upm_copy_all" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">复制全部</button>
+              </div>
+              <div class="max-h-80 overflow-auto border border-black/10 rounded-3xl bg-white/70 backdrop-blur">
+                ${ids
+                  .map(
+                    (id) => `
+                  <button type="button" data-upm-id="${escapeHtml(id)}" class="w-full text-left px-3 py-2 text-xs font-mono hover:bg-white border-b border-black/10 last:border-b-0 break-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20">
+                    ${escapeHtml(id)}
+                  </button>`
+                  )
+                  .join("")}
+              </div>
+            </div>
+          `;
+        } else {
+          body = `
+            <div class="space-y-3">
+              <div class="text-[11px] text-black/45">
+                导入说明：将把所选模型导入为统一映射（<span class="font-mono">user_model_id = upstream_model_id</span>，target 指向当前渠道，<span class="font-mono">weight = 100</span>）。
+              </div>
+              <div class="flex flex-col md:flex-row md:items-center gap-2">
+                <input id="upm_filter" placeholder="搜索模型 ID…" autocomplete="off" class="w-full rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm placeholder:text-black/35 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+                <div class="flex items-center gap-2 justify-end">
+                  <button id="upm_copy_all" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">复制全部</button>
+                  <button id="upm_select_all" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">全选</button>
+                  <button id="upm_select_none" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">清空</button>
+                  <button id="upm_import" class="text-xs px-3 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">导入所选</button>
+                </div>
+              </div>
+              <div class="max-h-80 overflow-auto border border-black/10 rounded-3xl bg-white/70 backdrop-blur">
+                ${ids
+                  .map(
+                    (id) => `
+                  <div data-upm-model="${escapeHtml(id)}" class="flex items-center gap-2 px-3 py-2 border-b border-black/10 last:border-b-0">
+                    <input type="checkbox" data-upm-check value="${escapeHtml(
+                      id
+                    )}" class="rounded border-black/10 text-black focus:ring-black/20" />
+                    <div class="flex-1 min-w-0 font-mono text-xs break-all text-black/80">${escapeHtml(id)}</div>
+                    <button type="button" data-upm-copy="${escapeHtml(
+                      id
+                    )}" class="text-[11px] px-2 py-1 rounded-xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20">复制</button>
+                  </div>`
+                  )
+                  .join("")}
+              </div>
+            </div>
+          `;
+        }
+
+        return `
+  <div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+    <div class="w-full max-w-3xl bg-white/90 backdrop-blur border border-black/10 rounded-3xl shadow-[0_20px_70px_rgba(0,0,0,0.10)] overflow-hidden">
+      <div class="p-5 border-b border-black/10 flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <div class="text-sm font-semibold truncate">${mode === "pick" ? "选择上游模型" : "上游模型列表"}</div>
+          <div class="text-[11px] text-black/45 truncate">${escapeHtml(ch.name || um.channel_id || "")} · ${escapeHtml(
+            ch.base_url || ""
+          )}</div>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="upm_retry" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">重试</button>
+          <button id="upm_close" class="text-xs px-3 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">${mode === "pick" ? "返回" : "关闭"}</button>
+        </div>
+      </div>
+      <div class="p-5 space-y-4">
+        ${body}
+        <details class="border border-black/10 rounded-3xl overflow-hidden bg-white/70 backdrop-blur">
+          <summary class="px-4 py-3 text-xs text-black/60 cursor-pointer select-none hover:bg-white">查看原始 JSON（仅供参考）</summary>
+          <div class="p-4 bg-black/5">
+            <textarea readonly class="w-full h-56 text-[11px] font-mono rounded-2xl border border-black/10 bg-white/70 px-3 py-2 shadow-sm">${escapeHtml(
+              rawText
+            )}</textarea>
+          </div>
+        </details>
+      </div>
+    </div>
+  </div>
+        `;
+      }
+
+      function openModelModal(mode, cur) {
+        const m = cur || {};
+        state.keyModal = null;
+        state.channelModal = null;
+        state.upstreamModal = null;
+        state.modelModal = {
+          mode,
+          user_model_id: mode === "edit" ? String(m.user_model_id || "") : "",
+          display_name: String(m.display_name || ""),
+          targets:
+            mode === "edit"
+              ? normalizeTargets(m.targets)
+              : [{ channel_id: state.channels[0]?.id || "", upstream_model_id: "", weight: 100 }],
+        };
+        render();
+        queueMicrotask(() => document.getElementById("mm_user_model_id")?.focus());
+      }
+
+      function closeModelModal() {
+        state.modelModal = null;
+        render();
+      }
+
+      function renderModelModal() {
+        const mm = state.modelModal;
+        if (!mm) return "";
+        const isEdit = mm.mode === "edit";
+        const targets = Array.isArray(mm.targets) ? mm.targets : [];
+
+        const channelOptions = (selectedId) =>
+          (state.channels || [])
+            .map((c) => {
+              const id = String(c.id || "");
+              const label = String(c.name || c.id || "");
+              const selected = id && id === selectedId ? "selected" : "";
+              return `<option value="${escapeHtml(id)}" ${selected}>${escapeHtml(label)} (${escapeHtml(id)})</option>`;
+            })
+            .join("");
+
+        const rows = targets
+          .map((t, idx) => {
+            const idCh = `mm_t_ch_${idx}`;
+            const idUp = `mm_t_up_${idx}`;
+            const idW = `mm_t_w_${idx}`;
+            return `
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-3 border border-black/10 rounded-3xl p-4 bg-white/70 backdrop-blur">
+            <div class="md:col-span-4">
+              <label class="text-[11px] text-black/45 mb-1 block" for="${idCh}">channel_id</label>
+              <select id="${idCh}" class="w-full rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">
+                <option value="" ${t.channel_id ? "" : "selected"}>选择渠道…</option>
+                ${channelOptions(String(t.channel_id || ""))}
+              </select>
+            </div>
+            <div class="md:col-span-6">
+              <label class="text-[11px] text-black/45 mb-1 block" for="${idUp}">upstream_model_id</label>
+              <div class="flex items-center gap-2">
+                <input id="${idUp}" value="${escapeHtml(
+                  String(t.upstream_model_id || "")
+                )}" placeholder="填写上游真实模型 ID…" autocomplete="off" spellcheck="false" class="flex-1 min-w-0 rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm font-mono placeholder:text-black/35 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+                <button type="button" data-mm-pick="${idx}" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 whitespace-nowrap">选择</button>
+              </div>
+            </div>
+            <div class="md:col-span-2">
+              <label class="text-[11px] text-black/45 mb-1 block" for="${idW}">weight</label>
+              <input id="${idW}" value="${escapeHtml(
+              String(t.weight ?? "")
+            )}" inputmode="numeric" class="w-full rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+            </div>
+            <div class="md:col-span-12 flex justify-end">
+              <button data-mm-rm="${idx}" class="text-xs px-3 py-1.5 rounded-2xl border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-200 focus-visible:ring-offset-2" aria-label="Remove target">移除</button>
+            </div>
+          </div>`;
+          })
+          .join("");
+
+        return `
+  <div class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+    <div class="w-full max-w-4xl bg-white/90 backdrop-blur border border-black/10 rounded-3xl shadow-[0_20px_70px_rgba(0,0,0,0.10)] overflow-hidden">
+      <div class="p-5 border-b border-black/10 flex items-center justify-between">
+        <div class="text-sm font-semibold">${isEdit ? "编辑模型映射" : "新增模型映射"}</div>
+        <button id="mm_close" class="text-sm text-black/45 hover:text-black/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2 rounded-xl px-2 py-1" aria-label="Close">关闭</button>
+      </div>
+      <div class="p-5 space-y-4 max-h-[80vh] overflow-auto overscroll-contain">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label class="text-xs text-black/45 mb-1 block" for="mm_user_model_id">user_model_id（前端调用 ID）</label>
+            <input id="mm_user_model_id" value="${escapeHtml(mm.user_model_id)}" ${
+              isEdit ? "disabled" : ""
+            } placeholder="例如：your-model-id…" autocomplete="off" spellcheck="false" class="w-full rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm font-mono placeholder:text-black/35 shadow-sm disabled:bg-black/5 disabled:text-black/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+          </div>
+          <div>
+            <label class="text-xs text-black/45 mb-1 block" for="mm_display_name">display_name（展示名）</label>
+            <input id="mm_display_name" value="${escapeHtml(
+              mm.display_name
+            )}" placeholder="展示名…" autocomplete="off" class="w-full rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm placeholder:text-black/35 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+          </div>
+        </div>
+
+        <div class="border border-black/10 rounded-3xl p-4 bg-black/5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-semibold">Targets（加权路由池）</div>
+              <div class="text-[11px] text-black/45 mt-1">按权重随机选择上游渠道与真实模型 ID。</div>
+            </div>
+            <button id="mm_add_target" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">添加 Target</button>
+          </div>
+          <div class="space-y-3">
+            ${
+              state.channels.length
+                ? rows
+                : `<div class="text-xs text-black/45">请先创建至少 1 个渠道，然后再配置 Targets。</div>`
+            }
+          </div>
+        </div>
+      </div>
+      <div class="p-5 bg-black/5 border-t border-black/10 flex justify-end gap-2">
+        <button id="mm_cancel" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/70 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">取消</button>
+        <button id="mm_save" class="text-xs px-3 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">保存</button>
+      </div>
+    </div>
+  </div>
+        `;
+      }
+
+      async function api(path, init = {}) {
+        const headers = new Headers(init.headers || {});
+        headers.set("x-admin-password", state.adminPw);
+        if (init.body && !headers.get("content-type")) headers.set("content-type", "application/json");
+        const resp = await fetch(path, { ...init, headers });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.status === 401) throw new Error("unauthorized");
+        return data;
+      }
+
+      async function refreshAll() {
+        state.busy = true;
+        render();
+        try {
+          const [ch, mo] = await Promise.all([api("/api/admin/channels"), api("/api/admin/models")]);
+          state.channels = ch.channels || [];
+          state.models = mo.models || [];
+          state.keysCursor = null;
+          await refreshKeys(true);
+        } finally {
+          state.busy = false;
+          render();
+        }
+      }
+
+      async function refreshKeys(reset) {
+        const qs = new URLSearchParams();
+        qs.set("limit", "50");
+        if (!reset && state.keysCursor) qs.set("cursor", state.keysCursor);
+        const data = await api(`/api/admin/keys?${qs.toString()}`);
+        const items = Array.isArray(data.keys) ? data.keys : [];
+        if (reset) state.keys = items;
+        else state.keys = [...(Array.isArray(state.keys) ? state.keys : []), ...items];
+        state.keysCursor = data.cursor;
+      }
+
+      function normalizeTargets(t) {
+        return Array.isArray(t)
+          ? t.map((x) => ({
+              channel_id: String(x.channel_id || ""),
+              upstream_model_id: String(x.upstream_model_id || ""),
+              weight: Number(x.weight) || 0,
+            }))
+          : [];
+      }
+
+      function render() {
+        const app = document.getElementById("app");
+
+        const toastHtml = `
+  <div class="fixed top-4 left-1/2 -translate-x-1/2 z-50">
+    <div id="toast" aria-live="polite" class="opacity-0 pointer-events-none transition-opacity bg-black text-white text-sm px-4 py-2 rounded-2xl shadow-lg border border-white/10"></div>
+  </div>`;
+
+        if (!state.adminPw) {
+          app.innerHTML =
+            toastHtml +
+            `
+  <div class="min-h-screen bg-[#faf7f2] bg-[radial-gradient(ellipse_at_top,_rgba(0,0,0,0.035),_transparent_55%)] flex items-center justify-center p-6">
+    <div class="w-full max-w-md bg-white/85 backdrop-blur border border-black/10 rounded-3xl shadow-[0_20px_70px_rgba(0,0,0,0.10)] overflow-hidden">
+      <div class="p-5 border-b border-black/10">
+        <div class="text-sm font-semibold">管理员登录</div>
+        <div class="text-xs text-black/45 mt-1">密码来自 Worker 环境变量 <span class="font-mono">ADMIN_PASSWORD</span></div>
+      </div>
+      <div class="p-5 space-y-3">
+        <label class="text-xs text-black/45 block" for="pw">管理员密码</label>
+        <input id="pw" type="password" placeholder="输入后台密码" class="w-full rounded-2xl border border-black/10 bg-white/70 px-3 py-2 text-sm placeholder:text-black/35 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+        <button id="login" class="w-full px-4 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">进入后台</button>
+      </div>
+    </div>
+  </div>`;
+          document.getElementById("login").onclick = async () => {
+            const v = document.getElementById("pw").value;
+            state.adminPw = v;
+            sessionStorage.setItem(LS.adminPw, v);
+            try {
+              await refreshAll();
+            } catch (e) {
+              state.adminPw = "";
+              sessionStorage.removeItem(LS.adminPw);
+              toast("密码错误或无法连接");
+              render();
+            }
+          };
+          document.getElementById("pw").addEventListener("keydown", (e) => {
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            document.getElementById("login")?.click();
+          });
+          return;
+        }
+
+        app.innerHTML =
+          toastHtml +
+          `
+  <div class="min-h-screen bg-[#faf7f2] bg-[radial-gradient(ellipse_at_top,_rgba(0,0,0,0.04),_transparent_56%)]">
+    <div class="max-w-6xl mx-auto px-4 md:px-6 pt-8 pb-10 space-y-4">
+      <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+        <div class="flex items-start gap-3">
+          <div class="w-10 h-10 rounded-2xl bg-white/70 ring-1 ring-black/5 shadow-sm flex items-center justify-center mt-0.5" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2l7 4v6c0 5-3 9-7 10-4-1-7-5-7-10V6l7-4z"></path>
+            </svg>
+          </div>
+          <div>
+            <div class="text-lg font-semibold tracking-tight">管理后台</div>
+            <div class="text-xs text-black/45 mt-1">Simple Cloudflare AI Gateway · ${escapeHtml(
+              location.host || ""
+            )}</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 justify-end">
+          <a href="/" class="hidden md:inline-flex text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/60 hover:bg-white text-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">返回聊天</a>
+          <button id="refresh" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/60 hover:bg-white text-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">刷新</button>
+          <button id="logout" class="text-xs px-3 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">退出</button>
+        </div>
+      </div>
+
+      <div class="ring-1 ring-black/5 rounded-[28px] bg-white/70 backdrop-blur shadow-[0_12px_40px_rgba(0,0,0,0.08)] overflow-hidden">
+        <div class="px-4 py-3 border-b border-black/10 flex flex-wrap items-center gap-2">
+          ${tabBtn("channels", "渠道")}
+          ${tabBtn("models", "模型映射")}
+          ${tabBtn("keys", "Access Keys")}
+          <div class="ml-auto flex items-center gap-2">
+            <div class="hidden sm:block text-xs text-black/45 mr-1">${state.busy ? "加载中…" : ""}</div>
+          </div>
+        </div>
+        <div class="p-4">
+          ${renderTab()}
+        </div>
+      </div>
+    </div>
+  </div>`;
+        app.innerHTML += state.keyModal ? renderKeyModal() : "";
+        app.innerHTML += state.channelModal ? renderChannelModal() : "";
+        app.innerHTML += state.modelModal ? renderModelModal() : "";
+        app.innerHTML += state.upstreamModal ? renderUpstreamModal() : "";
+        app.innerHTML += state.confirmModal ? renderConfirmModal() : "";
+
+        document.getElementById("logout").onclick = () => {
+          state.adminPw = "";
+          sessionStorage.removeItem(LS.adminPw);
+          state.channels = [];
+          state.models = [];
+          state.keys = [];
+          state.keyModal = null;
+          state.channelModal = null;
+          state.modelModal = null;
+          state.upstreamModal = null;
+          state.confirmModal = null;
+          render();
+        };
+        document.getElementById("refresh").onclick = () => refreshAll().catch((e) => toast(String(e)));
+        document.querySelectorAll("[data-tab]").forEach((el) => {
+          el.onclick = () => {
+            const next = String(el.getAttribute("data-tab") || "");
+            state.tab = next === "channels" || next === "models" || next === "keys" ? next : "channels";
+            localStorage.setItem(LS.adminTab, state.tab);
+            render();
+          };
+        });
+
+        bindTabEvents();
+        bindModals();
+      }
+
+      function tabBtn(id, label) {
+        const active = state.tab === id;
+        return `<button data-tab="${id}" class="text-xs px-3 py-2 rounded-2xl transition-colors ${
+          active ? "bg-black text-white" : "border border-black/10 bg-white/60 hover:bg-white text-black/70"
+        } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">${label}</button>`;
+      }
+
+      function renderTab() {
+        if (state.tab === "channels") return renderChannels();
+        if (state.tab === "models") return renderModels();
+        if (state.tab === "keys") return renderKeys();
+        return "";
+      }
+
+      function renderChannels() {
+        const list = Array.isArray(state.channels) ? state.channels : [];
+        const q = String(state.channelSearch || "").trim().toLowerCase();
+        const filtered = q
+          ? list.filter((c) =>
+              `${c?.name || ""} ${c?.id || ""} ${c?.base_url || ""}`.toLowerCase().includes(q)
+            )
+          : list;
+        return `
+  <div class="space-y-4">
+    <div class="flex flex-col md:flex-row md:items-end md:justify-between gap-3">
+      <div class="min-w-0">
+        <div class="text-sm font-semibold">渠道</div>
+        <div class="text-[11px] text-black/45 mt-1">上游 <span class="font-mono">base_url</span> + 单渠道多 Key 轮询（Round-robin）</div>
+      </div>
+      <div class="flex flex-col sm:flex-row sm:items-center gap-2 justify-end">
+        <input id="chSearch" value="${escapeHtml(
+          state.channelSearch
+        )}" placeholder="搜索渠道（name / id / base_url）…" autocomplete="off" class="w-full sm:w-80 rounded-2xl border border-black/10 bg-white/60 px-3 py-2 text-sm placeholder:text-black/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+        <button id="addChannel" class="text-xs px-3 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">新增渠道</button>
+      </div>
+    </div>
+
+    <div class="rounded-[26px] bg-white/70 backdrop-blur ring-1 ring-black/5 shadow-[0_10px_30px_rgba(0,0,0,0.06)] overflow-hidden">
+      <div class="px-4 py-3 border-b border-black/10 flex items-center justify-between gap-3">
+        <div class="text-[11px] text-black/45">${escapeHtml(
+          q ? `显示 ${filtered.length} / ${list.length}` : `共 ${list.length} 个渠道`
+        )}</div>
+        <div class="text-[11px] text-black/45 hidden md:block">提示：建议以 <span class="font-mono">/v1</span> 结尾</div>
+      </div>
+      <div class="divide-y divide-black/10">
+        ${
+          filtered.length
+            ? filtered
+                .map((c) => {
+                  const keysCount = channelApiKeys(c).length;
+                  const id = String(c.id || "");
+                  const name = String(c.name || id);
+                  const baseUrl = String(c.base_url || "");
+                  const copyBtn = baseUrl
+                    ? `<button type="button" data-copy-url="${escapeHtml(
+                        baseUrl
+                      )}" class="shrink-0 text-[11px] px-2 py-1 rounded-xl ring-1 ring-black/5 bg-white/60 hover:bg-white text-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20">复制</button>`
+                    : "";
+                  return `
+        <div class="p-4 flex flex-col md:flex-row md:items-center gap-3">
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2 min-w-0">
+              <div class="text-sm font-semibold truncate">${escapeHtml(name)}</div>
+              <span class="shrink-0 text-[11px] px-2 py-1 rounded-full ring-1 ring-black/5 bg-white/60 text-black/60">${escapeHtml(
+                String(keysCount)
+              )} keys</span>
+            </div>
+            <div class="mt-2 flex flex-col md:flex-row md:items-center gap-2 text-[11px] text-black/45">
+              <div class="font-mono truncate">${escapeHtml(id)}</div>
+              <span class="hidden md:inline text-black/20">•</span>
+              <div class="flex items-center gap-2 min-w-0">
+                <div class="font-mono truncate max-w-[52ch]">${escapeHtml(baseUrl)}</div>
+                ${copyBtn}
+              </div>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 justify-end shrink-0">
+            <button data-editch="${escapeHtml(
+              id
+            )}" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/60 hover:bg-white text-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">编辑</button>
+            <button data-pull="${escapeHtml(
+              id
+            )}" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/60 hover:bg-white text-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">拉取/导入模型</button>
+            <button data-delch="${escapeHtml(
+              id
+            )}" class="text-xs px-3 py-2 rounded-2xl border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-200 focus-visible:ring-offset-2">删除</button>
+          </div>
+        </div>`;
+                })
+                .join("")
+            : `<div class="p-6 text-sm text-black/45">${escapeHtml(
+                list.length ? "没有找到匹配的渠道。" : "还没有任何渠道。先创建渠道，再去配置模型映射。"
+              )}</div>`
+        }
+      </div>
+    </div>
+  </div>`;
+      }
+
+      function renderModels() {
+        const list = Array.isArray(state.models) ? state.models : [];
+        const q = String(state.modelSearch || "").trim().toLowerCase();
+        const filtered = q
+          ? list.filter((m) =>
+              `${m?.display_name || ""} ${m?.user_model_id || ""}`.toLowerCase().includes(q)
+            )
+          : list;
+        return `
+  <div class="space-y-4">
+    <div class="flex flex-col md:flex-row md:items-end md:justify-between gap-3">
+      <div class="min-w-0">
+        <div class="text-sm font-semibold">模型映射</div>
+        <div class="text-[11px] text-black/45 mt-1"><span class="font-mono">user_model_id</span> → Targets（渠道 + 上游真实模型）</div>
+      </div>
+      <div class="flex flex-col sm:flex-row sm:items-center gap-2 justify-end">
+        <input id="mSearch" value="${escapeHtml(
+          state.modelSearch
+        )}" placeholder="搜索模型（display / id）…" autocomplete="off" class="w-full sm:w-80 rounded-2xl border border-black/10 bg-white/60 px-3 py-2 text-sm placeholder:text-black/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+        <button id="addModel" class="text-xs px-3 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">新增模型</button>
+      </div>
+    </div>
+    <div class="rounded-[26px] bg-white/70 backdrop-blur ring-1 ring-black/5 shadow-[0_10px_30px_rgba(0,0,0,0.06)] overflow-hidden">
+      <div class="px-4 py-3 border-b border-black/10 flex items-center justify-between gap-3">
+        <div class="text-[11px] text-black/45">${escapeHtml(
+          q ? `显示 ${filtered.length} / ${list.length}` : `共 ${list.length} 个模型映射`
+        )}</div>
+        <div class="text-[11px] text-black/45 hidden md:block">提示：Targets 支持加权路由 + 故障转移</div>
+      </div>
+      <div class="divide-y divide-black/10">
+        ${
+          filtered.length
+            ? filtered
+                .map((m) => {
+                  const targets = Array.isArray(m.targets) ? m.targets : [];
+                  const displayName = String(m.display_name || m.user_model_id || "");
+                  const userModelId = String(m.user_model_id || "");
+                  const chips = targets.slice(0, 3).map((t) => {
+                    const ch = state.channels.find((c) => c && c.id === t.channel_id) || {};
+                    const chName = String(ch.name || t.channel_id || "");
+                    const up = String(t.upstream_model_id || "");
+                    const w = Number(t.weight) || 0;
+                    return `<span class="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full ring-1 ring-black/5 bg-white/60 text-black/70">
+                      <span class="font-semibold truncate max-w-[14ch]">${escapeHtml(chName)}</span>
+                      <span class="text-black/35">·</span>
+                      <span class="font-mono truncate max-w-[18ch]">${escapeHtml(up)}</span>
+                      <span class="text-black/35">·</span>
+                      <span class="text-black/45">w=${escapeHtml(String(w))}</span>
+                    </span>`;
+                  });
+                  const more = targets.length > 3 ? `<span class="text-[11px] text-black/45">+${targets.length - 3}…</span>` : "";
+                  return `
+        <div class="p-4 flex flex-col md:flex-row md:items-start gap-3">
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2 min-w-0">
+              <div class="text-sm font-semibold truncate">${escapeHtml(displayName)}</div>
+              <span class="shrink-0 text-[11px] px-2 py-1 rounded-full ring-1 ring-black/5 bg-white/60 text-black/60">${escapeHtml(
+                String(targets.length)
+              )} targets</span>
+            </div>
+            <div class="text-[11px] text-black/45 mt-1">user_model_id：<span class="font-mono">${escapeHtml(
+              userModelId
+            )}</span></div>
+            <div class="mt-3 flex flex-wrap items-center gap-2">
+              ${chips.join("") || `<span class="text-[11px] text-black/45">未配置 Targets</span>`}
+              ${more}
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 justify-end shrink-0">
+            <button data-editm="${escapeHtml(
+              userModelId
+            )}" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/60 hover:bg-white text-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">编辑</button>
+            <button data-delm="${escapeHtml(
+              userModelId
+            )}" class="text-xs px-3 py-2 rounded-2xl border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-200 focus-visible:ring-offset-2">删除</button>
+          </div>
+        </div>`;
+                })
+                .join("")
+            : `<div class="p-6 text-sm text-black/45">${escapeHtml(
+                list.length ? "没有找到匹配的模型映射。" : "还没有任何模型映射。你可以从「渠道」页拉取/导入模型，或在此手动新增。"
+              )}</div>`
+        }
+      </div>
+    </div>
+  </div>`;
+      }
+
+      function renderKeys() {
+        const list = Array.isArray(state.keys) ? state.keys : [];
+        const q = String(state.keySearch || "").trim().toLowerCase();
+        const filtered = q
+          ? list.filter((k) =>
+              `${k?.access_key || ""} ${k?.status || ""} ${(k?.allowed_models || []).join?.(" ") || ""}`
+                .toLowerCase()
+                .includes(q)
+            )
+          : list;
+        const hasMore = Boolean(state.keysCursor);
+        const loadedText = q
+          ? `显示 ${filtered.length} / ${list.length}${hasMore ? "（可继续加载）" : ""}`
+          : `已加载 ${list.length}${hasMore ? "（可继续加载）" : ""}`;
+        return `
+  <div class="space-y-4">
+    <div class="flex flex-col md:flex-row md:items-end md:justify-between gap-3">
+      <div class="min-w-0">
+        <div class="text-sm font-semibold">Access Keys</div>
+        <div class="text-[11px] text-black/45 mt-1">${escapeHtml(loadedText)}</div>
+      </div>
+      <div class="flex flex-col sm:flex-row sm:items-center gap-2 justify-end">
+        <input id="kSearch" value="${escapeHtml(
+          state.keySearch
+        )}" placeholder="搜索 Key（access_key / status / allowed_models）…" autocomplete="off" class="w-full sm:w-80 rounded-2xl border border-black/10 bg-white/60 px-3 py-2 text-sm placeholder:text-black/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2" />
+        <div class="flex items-center gap-2 justify-end">
+          <button id="reloadKeys" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/60 hover:bg-white text-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">刷新</button>
+          ${
+            hasMore
+              ? `<button id="loadMoreKeys" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/60 hover:bg-white text-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">加载更多</button>`
+              : ""
+          }
+          <button id="addKey" class="text-xs px-3 py-2 rounded-2xl bg-black text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">新增 Key</button>
+        </div>
+      </div>
+    </div>
+    <div class="rounded-[26px] bg-white/70 backdrop-blur ring-1 ring-black/5 shadow-[0_10px_30px_rgba(0,0,0,0.06)] overflow-hidden">
+      <div class="px-4 py-3 border-b border-black/10 flex items-center justify-between gap-3">
+        <div class="text-[11px] text-black/45">${escapeHtml(
+          q ? `显示 ${filtered.length} / ${list.length}` : `共 ${list.length} 个 Access Key`
+        )}</div>
+        <div class="text-[11px] text-black/45 hidden md:block">提示：Key 的额度会在成功请求后递增</div>
+      </div>
+      <div class="divide-y divide-black/10">
+        ${
+          filtered.length
+            ? filtered
+                .map((k) => {
+                  const accessKey = String(k.access_key || "");
+                  const status = String(k.status || "active");
+                  const usageLimit = Number(k.usage_limit) || 0;
+                  const usedCount = Number(k.used_count) || 0;
+                  const allowed = Array.isArray(k.allowed_models) ? k.allowed_models.filter(Boolean) : [];
+                  const allowedPreview = allowed.slice(0, 6).join(", ");
+                  const allowedTail = allowed.length > 6 ? ` +${allowed.length - 6}` : "";
+                  const pct =
+                    usageLimit > 0
+                      ? Math.max(0, Math.min(100, Math.round((usedCount / usageLimit) * 100)))
+                      : null;
+                  const statusCls =
+                    status === "active"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                      : "border-amber-200 bg-amber-50 text-amber-800";
+                  return `
+        <div class="p-4 flex flex-col md:flex-row md:items-center gap-3">
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2 min-w-0">
+              <div class="text-sm font-semibold font-mono truncate">${escapeHtml(accessKey)}</div>
+              <span class="shrink-0 text-[11px] px-2 py-1 rounded-full border ${statusCls}">${escapeHtml(
+                    status
+                  )}</span>
+              <span class="shrink-0 text-[11px] px-2 py-1 rounded-full ring-1 ring-black/5 bg-white/60 text-black/60">${escapeHtml(
+                    String(allowed.length)
+                  )} models</span>
+            </div>
+            <div class="mt-2 flex flex-col sm:flex-row sm:items-center gap-2 text-[11px] text-black/45">
+              <div>used/limit：${escapeHtml(String(usedCount))}/${escapeHtml(String(usageLimit))}</div>
+              <span class="hidden sm:inline text-black/20">•</span>
+              <div class="break-all">allowed_models：${escapeHtml(allowedPreview)}${escapeHtml(allowedTail)}</div>
+            </div>
+            ${
+              pct !== null
+                ? `<div class="mt-3 h-1.5 rounded-full bg-black/5 overflow-hidden">
+                    <div class="h-full bg-black/70" style="width:${pct}%"></div>
+                  </div>`
+                : ""
+            }
+          </div>
+          <div class="flex flex-wrap items-center gap-2 justify-end shrink-0">
+            <button data-copyk="${escapeHtml(
+              accessKey
+            )}" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/60 hover:bg-white text-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">复制</button>
+            <button data-editk="${escapeHtml(
+              accessKey
+            )}" class="text-xs px-3 py-2 rounded-2xl border border-black/10 bg-white/60 hover:bg-white text-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/20 focus-visible:ring-offset-2">编辑</button>
+            <button data-delk="${escapeHtml(
+              accessKey
+            )}" class="text-xs px-3 py-2 rounded-2xl border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-200 focus-visible:ring-offset-2">删除</button>
+          </div>
+        </div>`;
+                })
+                .join("")
+            : `<div class="p-6 text-sm text-black/45">${escapeHtml(
+                list.length ? "没有找到匹配的 Access Key。" : "还没有任何 Access Key。创建后可用于前端调用。"
+              )}</div>`
+        }
+      </div>
+    </div>
+  </div>`;
+      }
+
+      function bindTabEvents() {
+        if (state.tab === "channels") bindChannels();
+        if (state.tab === "models") bindModels();
+        if (state.tab === "keys") bindKeys();
+      }
+
+      function bindModals() {
+        if (state.keyModal) bindKeyModal();
+        if (state.channelModal) bindChannelModal();
+        if (state.modelModal) bindModelModal();
+        if (state.upstreamModal) bindUpstreamModal();
+        if (state.confirmModal) bindConfirmModal();
+      }
+
+      function bindKeyModal() {
+        const km = state.keyModal;
+        if (!km) return;
+        document.getElementById("km_close")?.addEventListener("click", closeKeyModal);
+        document.getElementById("km_cancel")?.addEventListener("click", closeKeyModal);
+        const gen = document.getElementById("km_gen");
+        if (gen) gen.addEventListener("click", () => (document.getElementById("km_access_key").value = genAccessKey()));
+        document.getElementById("km_all")?.addEventListener("click", () => {
+          document.querySelectorAll("[data-km-model]").forEach((cb) => (cb.checked = true));
+        });
+        document.getElementById("km_none")?.addEventListener("click", () => {
+          document.querySelectorAll("[data-km-model]").forEach((cb) => (cb.checked = false));
+        });
+        const filter = document.getElementById("km_filter");
+        if (filter) {
+          filter.addEventListener("input", () => {
+            const q = String(filter.value || "").trim().toLowerCase();
+            document.querySelectorAll("[data-km-card]").forEach((card) => {
+              const hay = String(card.getAttribute("data-km-card") || "");
+              card.classList.toggle("hidden", q && !hay.includes(q));
+            });
+          });
+        }
+        document.getElementById("km_save")?.addEventListener("click", async () => {
+          const km = state.keyModal;
+          if (!km) return;
+          const access_key = document.getElementById("km_access_key").value.trim();
+          const status = document.getElementById("km_status").value;
+          const usage_limit = Number(document.getElementById("km_usage_limit").value || 0) || 0;
+          const used_count = Number(document.getElementById("km_used_count").value || 0) || 0;
+          const allowed_models = Array.from(document.querySelectorAll("[data-km-model]"))
+            .filter((cb) => cb.checked)
+            .map((cb) => cb.value);
+          if (!access_key) return toast("access_key 不能为空");
+          try {
+            if (km.mode === "create") {
+              const data = await api("/api/admin/keys", {
+                method: "POST",
+                body: JSON.stringify({ access_key, status, usage_limit, used_count, allowed_models }),
+              });
+              if (!data.ok) throw new Error(data.error || "failed");
+              try {
+                await navigator.clipboard.writeText(data.access_key);
+              } catch {}
+              toast("已创建 Key（已复制到剪贴板）");
+            } else {
+              const data = await api(`/api/admin/keys/${encodeURIComponent(km.access_key)}`, {
+                method: "PUT",
+                body: JSON.stringify({ status, usage_limit, used_count, allowed_models }),
+              });
+              if (!data.ok) throw new Error(data.error || "failed");
+              toast("已更新");
+            }
+            closeKeyModal();
+            await refreshAll();
+          } catch (e) {
+            toast("保存失败：" + String(e));
+          }
+        });
+      }
+
+      function bindChannelModal() {
+        const cm = state.channelModal;
+        if (!cm) return;
+        document.getElementById("chm_close")?.addEventListener("click", closeChannelModal);
+        document.getElementById("chm_cancel")?.addEventListener("click", closeChannelModal);
+
+        document.getElementById("chm_toggle_key")?.addEventListener("click", () => {
+          if (!state.channelModal) return;
+          state.channelModal.show_key = !state.channelModal.show_key;
+          render();
+        });
+
+        document.getElementById("chm_toggle_import")?.addEventListener("click", () => {
+          if (!state.channelModal) return;
+          state.channelModal.import_open = !state.channelModal.import_open;
+          render();
+        });
+        document.getElementById("chm_import_cancel")?.addEventListener("click", () => {
+          if (!state.channelModal) return;
+          state.channelModal.import_open = false;
+          render();
+        });
+        document.getElementById("chm_import_apply")?.addEventListener("click", () => {
+          const cm = state.channelModal;
+          if (!cm) return;
+          const ta = document.getElementById("chm_import_keys");
+          const keys = parseKeysText(ta ? ta.value : "");
+          if (!keys.length) return toast("未解析到有效 key");
+          cm.api_keys = normalizeApiKeys([...(cm.api_keys || []), ...keys]);
+          if (ta) ta.value = "";
+          cm.import_open = false;
+          render();
+        });
+
+        document.getElementById("chm_add_key")?.addEventListener("click", () => {
+          const cm = state.channelModal;
+          if (!cm) return;
+          const inp = document.getElementById("chm_new_key");
+          const keys = parseKeysText(inp ? inp.value : "");
+          if (!keys.length) return toast("请输入有效 key");
+          cm.api_keys = normalizeApiKeys([...(cm.api_keys || []), ...keys]);
+          if (inp) inp.value = "";
+          render();
+        });
+        document.getElementById("chm_new_key")?.addEventListener("keydown", (e) => {
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          document.getElementById("chm_add_key")?.click();
+        });
+
+        document.querySelectorAll("[data-chm-rm]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const i = Number(btn.getAttribute("data-chm-rm") || -1);
+            if (!state.channelModal || i < 0) return;
+            const keys = Array.isArray(state.channelModal.api_keys) ? state.channelModal.api_keys.slice() : [];
+            keys.splice(i, 1);
+            state.channelModal.api_keys = keys;
+            render();
+          });
+        });
+        document.querySelectorAll("[data-chm-up]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const i = Number(btn.getAttribute("data-chm-up") || -1);
+            if (!state.channelModal || i <= 0) return;
+            const keys = Array.isArray(state.channelModal.api_keys) ? state.channelModal.api_keys.slice() : [];
+            const tmp = keys[i - 1];
+            keys[i - 1] = keys[i];
+            keys[i] = tmp;
+            state.channelModal.api_keys = keys;
+            render();
+          });
+        });
+        document.querySelectorAll("[data-chm-down]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const i = Number(btn.getAttribute("data-chm-down") || -1);
+            if (!state.channelModal) return;
+            const keys = Array.isArray(state.channelModal.api_keys) ? state.channelModal.api_keys.slice() : [];
+            if (i < 0 || i >= keys.length - 1) return;
+            const tmp = keys[i + 1];
+            keys[i + 1] = keys[i];
+            keys[i] = tmp;
+            state.channelModal.api_keys = keys;
+            render();
+          });
+        });
+        document.querySelectorAll("[data-chm-copy]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const i = Number(btn.getAttribute("data-chm-copy") || -1);
+            const cm = state.channelModal;
+            const keys = cm && Array.isArray(cm.api_keys) ? cm.api_keys : [];
+            const v = String(keys[i] || "");
+            if (!v) return;
+            try {
+              await navigator.clipboard.writeText(v);
+              toast("已复制 key");
+            } catch {
+              toast("复制失败");
+            }
+          });
+        });
+
+        document.getElementById("chm_save")?.addEventListener("click", async () => {
+          const cm = state.channelModal;
+          if (!cm) return;
+          const name = document.getElementById("chm_name").value.trim();
+          const base_url = document.getElementById("chm_base_url").value.trim();
+          if (!name) return toast("渠道名称不能为空");
+          if (!base_url) return toast("base_url 不能为空");
+
+          const api_keys = normalizeApiKeys(cm.api_keys || []);
+          if (!api_keys.length) return toast("至少需要 1 个 api_key");
+          const payload = { name, base_url, api_keys };
+          try {
+            if (cm.mode === "create") {
+              const data = await api("/api/admin/channels", {
+                method: "POST",
+                body: JSON.stringify(payload),
+              });
+              if (!data.ok) throw new Error(data.error || "failed");
+              toast("已创建渠道");
+            } else {
+              const data = await api(`/api/admin/channels/${encodeURIComponent(cm.id)}`, {
+                method: "PUT",
+                body: JSON.stringify(payload),
+              });
+              if (!data.ok) throw new Error(data.error || "failed");
+              toast("已更新");
+            }
+            closeChannelModal();
+            await refreshAll();
+          } catch (e) {
+            toast("保存失败：" + String(e));
+          }
+        });
+      }
+
+      function bindModelModal() {
+        const mm = state.modelModal;
+        if (!mm) return;
+        document.getElementById("mm_close")?.addEventListener("click", closeModelModal);
+        document.getElementById("mm_cancel")?.addEventListener("click", closeModelModal);
+        document.getElementById("mm_add_target")?.addEventListener("click", () => {
+          if (!state.modelModal) return;
+          captureModelModalDraft();
+          state.modelModal.targets = Array.isArray(state.modelModal.targets) ? state.modelModal.targets : [];
+          state.modelModal.targets.push({
+            channel_id: state.channels[0]?.id || "",
+            upstream_model_id: "",
+            weight: 100,
+          });
+          render();
+        });
+        document.querySelectorAll("[data-mm-rm]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.getAttribute("data-mm-rm") || -1);
+            if (!state.modelModal || idx < 0) return;
+            captureModelModalDraft();
+            state.modelModal.targets.splice(idx, 1);
+            if (state.modelModal.targets.length === 0) {
+              state.modelModal.targets.push({
+                channel_id: state.channels[0]?.id || "",
+                upstream_model_id: "",
+                weight: 100,
+              });
+            }
+            render();
+          });
+        });
+        document.querySelectorAll("[data-mm-pick]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.getAttribute("data-mm-pick") || -1);
+            if (!state.modelModal || idx < 0) return;
+            captureModelModalDraft();
+            const chId = String(document.getElementById(`mm_t_ch_${idx}`)?.value || "").trim();
+            if (!chId) return toast("请先选择渠道");
+            openUpstreamModal(chId, { mode: "pick", keepCurrentModal: true, pickTargetIndex: idx });
+          });
+        });
+        document.getElementById("mm_save")?.addEventListener("click", async () => {
+          const mm = state.modelModal;
+          if (!mm) return;
+          const user_model_id = (document.getElementById("mm_user_model_id")?.value || "").trim();
+          const display_name = (document.getElementById("mm_display_name")?.value || "").trim() || user_model_id;
+          if (mm.mode === "create" && !user_model_id) return toast("user_model_id 不能为空");
+          const targets = [];
+          const rows = Array.isArray(mm.targets) ? mm.targets.length : 0;
+          for (let i = 0; i < rows; i++) {
+            const channel_id = (document.getElementById(`mm_t_ch_${i}`)?.value || "").trim();
+            const upstream_model_id = (document.getElementById(`mm_t_up_${i}`)?.value || "").trim();
+            const weight = Number(document.getElementById(`mm_t_w_${i}`)?.value || 0) || 0;
+            if (!channel_id && !upstream_model_id && !weight) continue;
+            if (!channel_id || !upstream_model_id || weight <= 0) {
+              return toast(`Target #${i + 1} 未填写完整（需 channel_id / upstream_model_id / weight>0）`);
+            }
+            targets.push({ channel_id, upstream_model_id, weight });
+          }
+          try {
+            if (mm.mode === "create") {
+              const data = await api("/api/admin/models", {
+                method: "POST",
+                body: JSON.stringify({ user_model_id, display_name, targets }),
+              });
+              if (!data.ok) throw new Error(data.error || "failed");
+              toast("已创建模型");
+            } else {
+              const data = await api(`/api/admin/models/${encodeURIComponent(mm.user_model_id)}`, {
+                method: "PUT",
+                body: JSON.stringify({ display_name, targets }),
+              });
+              if (!data.ok) throw new Error(data.error || "failed");
+              toast("已更新");
+            }
+            closeModelModal();
+            await refreshAll();
+          } catch (e) {
+            toast("保存失败：" + String(e));
+          }
+        });
+      }
+
+      function bindUpstreamModal() {
+        const um = state.upstreamModal;
+        if (!um) return;
+        const mode = typeof um.mode === "string" ? um.mode : "import";
+        document.getElementById("upm_close")?.addEventListener("click", closeUpstreamModal);
+        document.getElementById("upm_retry")?.addEventListener("click", () =>
+          openUpstreamModal(um.channel_id, {
+            mode,
+            keepCurrentModal: mode === "pick",
+            pickTargetIndex: um.pickTargetIndex,
+          })
+        );
+        document.getElementById("upm_copy_all")?.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText((um.ids || []).join("\n"));
+            toast("已复制全部模型 ID");
+          } catch {
+            toast("复制失败");
+          }
+        });
+
+        const filter = document.getElementById("upm_filter");
+        if (filter) {
+          filter.addEventListener("input", () => {
+            const q = String(filter.value || "").trim().toLowerCase();
+            if (mode === "pick") {
+              document.querySelectorAll("[data-upm-id]").forEach((btn) => {
+                const id = String(btn.getAttribute("data-upm-id") || "").toLowerCase();
+                btn.classList.toggle("hidden", q && !id.includes(q));
+              });
+            } else {
+              document.querySelectorAll("[data-upm-model]").forEach((row) => {
+                const id = String(row.getAttribute("data-upm-model") || "").toLowerCase();
+                row.classList.toggle("hidden", q && !id.includes(q));
+              });
+            }
+          });
+        }
+
+        if (mode === "pick") {
+          document.querySelectorAll("[data-upm-id]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const id = btn.getAttribute("data-upm-id") || "";
+              if (!id) return;
+              const idx = typeof um.pickTargetIndex === "number" ? um.pickTargetIndex : Number.NaN;
+              if (!state.modelModal || !Number.isInteger(idx) || idx < 0) {
+                closeUpstreamModal();
+                return;
+              }
+              captureModelModalDraft();
+              const mm = state.modelModal;
+              mm.targets = Array.isArray(mm.targets) ? mm.targets : [];
+              mm.targets[idx] = mm.targets[idx] || {
+                channel_id: um.channel_id,
+                upstream_model_id: "",
+                weight: 100,
+              };
+              mm.targets[idx].upstream_model_id = id;
+              if (mm.mode === "create") {
+                if (!mm.user_model_id) mm.user_model_id = id;
+                if (!mm.display_name) mm.display_name = id;
+              }
+              closeUpstreamModal();
+              queueMicrotask(() => document.getElementById(`mm_t_up_${idx}`)?.focus());
+            });
+          });
+          return;
+        }
+
+        document.getElementById("upm_select_all")?.addEventListener("click", () => {
+          document.querySelectorAll("[data-upm-check]").forEach((cb) => (cb.checked = true));
+        });
+        document.getElementById("upm_select_none")?.addEventListener("click", () => {
+          document.querySelectorAll("[data-upm-check]").forEach((cb) => (cb.checked = false));
+        });
+        document.querySelectorAll("[data-upm-copy]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const id = btn.getAttribute("data-upm-copy") || "";
+            if (!id) return;
+            try {
+              await navigator.clipboard.writeText(id);
+              toast("已复制模型 ID");
+            } catch {
+              toast("复制失败");
+            }
+          });
+        });
+        document.getElementById("upm_import")?.addEventListener("click", async () => {
+          const selected = Array.from(document.querySelectorAll("[data-upm-check]"))
+            .filter((cb) => cb.checked)
+            .map((cb) => cb.value);
+          if (!selected.length) return toast("请先选择要导入的模型");
+
+          const btn = document.getElementById("upm_import");
+          btn.disabled = true;
+          btn.textContent = "导入中…";
+
+          const existing = new Set((state.models || []).map((m) => String(m.user_model_id || "")));
+          let created = 0;
+          let existed = 0;
+          let failed = 0;
+
+          for (const id of selected) {
+            if (existing.has(id)) {
+              existed++;
+              continue;
+            }
+            try {
+              const payload = {
+                user_model_id: id,
+                display_name: id,
+                targets: [{ channel_id: um.channel_id, upstream_model_id: id, weight: 100 }],
+              };
+              const resp = await api("/api/admin/models", { method: "POST", body: JSON.stringify(payload) });
+              if (resp.ok) {
+                created++;
+                existing.add(id);
+              } else if (resp.error === "user_model_id_exists") {
+                existed++;
+              } else {
+                failed++;
+              }
+            } catch {
+              failed++;
+            }
+          }
+
+          toast(`导入完成：新增 ${created}，已存在 ${existed}${failed ? `，失败 ${failed}` : ""}`);
+          closeUpstreamModal();
+          await refreshAll();
+        });
+      }
+
+      function bindChannels() {
+        const s = document.getElementById("chSearch");
+        if (s)
+          s.oninput = (e) => {
+            state.channelSearch = e.target.value;
+            render();
+          };
+
+        document.getElementById("addChannel").onclick = () => openChannelModal("create");
+
+        document.querySelectorAll("[data-copy-url]").forEach((btn) => {
+          btn.onclick = async () => {
+            const v = btn.getAttribute("data-copy-url") || "";
+            if (!v) return;
+            try {
+              await navigator.clipboard.writeText(v);
+              toast("已复制 base_url");
+            } catch {
+              toast("复制失败");
+            }
+          };
+        });
+
+        document.querySelectorAll("[data-delch]").forEach((btn) => {
+          btn.onclick = () => {
+            const id = btn.getAttribute("data-delch") || "";
+            if (!id) return;
+            const ch = state.channels.find((c) => c && c.id === id) || {};
+            openConfirmModal({
+              title: "删除渠道？",
+              message: `将删除渠道「${String(ch.name || id)}」。相关模型 Targets 不会自动修改，可能导致请求失败。`,
+              confirm_text: "删除",
+              danger: true,
+              on_confirm: async () => {
+                const data = await api(`/api/admin/channels/${encodeURIComponent(id)}`, { method: "DELETE" });
+                if (!data.ok) throw new Error(data.error || "failed");
+                toast("已删除");
+                await refreshAll();
+              },
+            });
+          };
+        });
+
+        document.querySelectorAll("[data-editch]").forEach((btn) => {
+          btn.onclick = () => {
+            const id = btn.getAttribute("data-editch");
+            const ch = state.channels.find((c) => c.id === id);
+            if (!ch) return;
+            openChannelModal("edit", ch);
+          };
+        });
+
+        document.querySelectorAll("[data-pull]").forEach((btn) => {
+          btn.onclick = () => {
+            const id = btn.getAttribute("data-pull");
+            openUpstreamModal(id);
+          };
+        });
+      }
+
+      function bindModels() {
+        const s = document.getElementById("mSearch");
+        if (s)
+          s.oninput = (e) => {
+            state.modelSearch = e.target.value;
+            render();
+          };
+
+        document.getElementById("addModel").onclick = () => {
+          if (state.channels.length === 0) return toast("请先创建至少一个渠道");
+          openModelModal("create");
+        };
+
+        document.querySelectorAll("[data-delm]").forEach((btn) => {
+          btn.onclick = () => {
+            const id = btn.getAttribute("data-delm") || "";
+            if (!id) return;
+            const m = state.models.find((x) => x && x.user_model_id === id) || {};
+            openConfirmModal({
+              title: "删除模型映射？",
+              message: `将删除模型「${String(m.display_name || id)}」（${id}）。已有 Access Key 的 allowed_models 不会自动调整。`,
+              confirm_text: "删除",
+              danger: true,
+              on_confirm: async () => {
+                const data = await api(`/api/admin/models/${encodeURIComponent(id)}`, { method: "DELETE" });
+                if (!data.ok) throw new Error(data.error || "failed");
+                toast("已删除");
+                await refreshAll();
+              },
+            });
+          };
+        });
+
+        document.querySelectorAll("[data-editm]").forEach((btn) => {
+          btn.onclick = () => {
+            const id = btn.getAttribute("data-editm");
+            const m = state.models.find((x) => x.user_model_id === id);
+            if (!m) return;
+            openModelModal("edit", m);
+          };
+        });
+      }
+
+      function bindKeys() {
+        const s = document.getElementById("kSearch");
+        if (s)
+          s.oninput = (e) => {
+            state.keySearch = e.target.value;
+            render();
+          };
+
+        document.getElementById("reloadKeys").onclick = async () => {
+          try {
+            await refreshKeys(true);
+            render();
+          } catch (e) {
+            toast("刷新失败：" + String(e));
+          }
+        };
+        document.getElementById("loadMoreKeys")?.addEventListener("click", async () => {
+          try {
+            await refreshKeys(false);
+            render();
+          } catch (e) {
+            toast("加载失败：" + String(e));
+          }
+        });
+
+        document.getElementById("addKey").onclick = async () => {
+          if (state.models.length === 0) return toast("请先创建统一模型映射池");
+          openKeyModal("create");
+        };
+
+        document.querySelectorAll("[data-copyk]").forEach((btn) => {
+          btn.onclick = async () => {
+            const k = btn.getAttribute("data-copyk") || "";
+            if (!k) return;
+            try {
+              await navigator.clipboard.writeText(k);
+              toast("已复制 Access Key");
+            } catch {
+              toast("复制失败");
+            }
+          };
+        });
+
+        document.querySelectorAll("[data-delk]").forEach((btn) => {
+          btn.onclick = () => {
+            const k = btn.getAttribute("data-delk") || "";
+            if (!k) return;
+            openConfirmModal({
+              title: "删除 Access Key？",
+              message: "删除后该 Key 立即失效，前端将无法继续调用。",
+              confirm_text: "删除",
+              danger: true,
+              on_confirm: async () => {
+                const data = await api(`/api/admin/keys/${encodeURIComponent(k)}`, { method: "DELETE" });
+                if (!data.ok) throw new Error(data.error || "failed");
+                toast("已删除");
+                await refreshAll();
+              },
+            });
+          };
+        });
+
+        document.querySelectorAll("[data-editk]").forEach((btn) => {
+          btn.onclick = async () => {
+            const access_key = btn.getAttribute("data-editk");
+            const cur = state.keys.find((x) => x.access_key === access_key);
+            if (!cur) return;
+            openKeyModal("edit", cur);
+          };
+        });
+      }
+
+      window.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape") return;
+        if (state.confirmModal) return closeConfirmModal();
+        if (state.upstreamModal) return closeUpstreamModal();
+        if (state.modelModal) return closeModelModal();
+        if (state.channelModal) return closeChannelModal();
+        if (state.keyModal) return closeKeyModal();
+      });
+
+      // Init
+      render();
+      if (state.adminPw) {
+        refreshAll().catch((e) => {
+          state.adminPw = "";
+          sessionStorage.removeItem(LS.adminPw);
+          toast("无法验证后台密码");
+          render();
+        });
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,24 @@
+# Cloudflare Wrangler
+.wrangler/
+.dev.vars
+
+# Local config (may contain your domain / KV ids)
+wrangler.toml
+
+# Dependencies
+node_modules/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Logs / temp
+*.log
+.tmp_*
+
+# Backups
+*.bak
+*.bak.*
+src/*.bak*
